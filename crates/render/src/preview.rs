@@ -971,6 +971,41 @@ mod tests {
         assert_eq!(&px[c..c + 3], &[255, 255, 255]);
     }
 
+    /// The alpha read from the base color sample gives the same picture as the same alpha given as
+    /// an opacity output, with a coat, point and key light shadows, a turned environment and clip planes
+    #[test]
+    fn base_color_alpha_matches_the_same_opacity_output_through_coat_lights_and_clipping() {
+        let (scene, light) = (Scene::builtin("rounded_cube"), Lighting::new("studio"));
+        let alpha = |x: u32, y: u32| 0.2 + 0.1 * ((x + 2 * y) % 8) as f32;
+        let color = |x: u32, y: u32, a: f32| [0.2 + 0.05 * (x % 16) as f32, 0.6, 0.3 + 0.04 * (y % 16) as f32, a];
+        let in_base = Maps { base_color: Some(Image::generate(16, 16, Kind::Color, |x, y| color(x, y, alpha(x, y)))), ..Maps::default() };
+        let in_output = Maps {
+            base_color: Some(Image::generate(16, 16, Kind::Color, |x, y| color(x, y, 1.0))),
+            opacity: Some(Image::gray(16, 16, alpha)),
+            ..Maps::default()
+        };
+
+        let mut s = Settings {
+            transparency: true,
+            env_rotation: 137.0,
+            background: Background::Environment,
+            key_light: 1.0,
+            lights: [Some(Light { position: [1.5, 1.5, 1.5], color: [2.0; 3] }), None],
+            shadows: true,
+            ..Settings::default()
+        };
+        s.look.coat_weight = 1.0;
+        let eye = s.distance * scene.radius;
+        s.clip = Some([eye - 0.45 * scene.radius, eye + 3.0 * scene.radius]);
+
+        let px = render(&scene, &in_base, &light, &s, 64, 48);
+        assert_eq!(px, render(&scene, &in_output, &light, &s, 64, 48));
+
+        // The alpha is used and the near plane cuts the mesh
+        assert_ne!(px, render(&scene, &in_base, &light, &Settings { transparency: false, ..s }, 64, 48));
+        assert_ne!(px, render(&scene, &in_base, &light, &Settings { clip: None, ..s }, 64, 48));
+    }
+
     fn flat(value: f32) -> Image {
         Image::filled(8, 8, Kind::Gray, [value; 4])
     }
