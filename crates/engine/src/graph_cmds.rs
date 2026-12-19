@@ -9,7 +9,15 @@ use crate::{Result, Session, cmd};
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("graph.open", "Open graph", [], None, "{graph: index or name}", always, open),
+        cmd!(
+            "graph.open",
+            "Open graph",
+            [],
+            None,
+            "{graph: index or name, document?} opens the graph in its tab, giving it a tab when it has none; with document, in that open package",
+            always,
+            open
+        ),
         cmd!("graph.delete", "Delete graph", [], None, "{graph?}", has_graph, delete),
         cmd!("graph.duplicate", "Duplicate graph", [], None, "{graph?}", has_graph, duplicate),
         cmd!(
@@ -101,15 +109,20 @@ fn seed(session: &mut Session, parameters: &J) -> Result<J> {
     })
 }
 
-fn open(s: &mut Session, p: &J) -> Result<J> {
-    let i = graph_index(s, p)?;
-    s.graph = i;
-    s.open_material_preview();
-    s.selection.clear();
-    s.annotation_selection = None;
-    s.view2d.node = None;
-    s.dirty = true;
-    Ok(json!({"graph": i, "name": s.pkg.graphs.get(i).map(|g| g.name.clone())}))
+fn open(session: &mut Session, parameters: &J) -> Result<J> {
+    let index = match parameters.get("document") {
+        None | Some(J::Null) => graph_index(session, parameters)?,
+        Some(_) => {
+            let target = crate::GraphTarget::resolve(session, parameters)?;
+            session.switch_document(target.document)?;
+            target.graph
+        }
+    };
+
+    session.open_graph_index(index);
+    session.add_graph_tab();
+
+    Ok(json!({"document": session.document_id, "graph": index, "name": session.pkg.graphs.get(index).map(|graph| graph.name.clone())}))
 }
 
 fn delete(s: &mut Session, p: &J) -> Result<J> {
@@ -156,7 +169,7 @@ fn size(s: &mut Session, p: &J) -> Result<J> {
         (Graph::parent_size_log2(w), Graph::parent_size_log2(u64p(p, "height").unwrap_or(w)))
     };
 
-    target.edit(s, "Graph size", |package| {
+    target.edit_merged(s, &format!("graph.size:{}:{}", target.document, target.graph), "Graph size", |package| {
         package.graph_mut(target.graph)?.size = [w, h];
         Ok(json!({"width": 1u32 << w, "height": 1u32 << h}))
     })
@@ -191,14 +204,30 @@ fn cook(session: &mut Session, parameters: &J) -> Result<J> {
             index
         }
     };
-    let cooked = if index != session.graph || boolp(parameters, "full") == Some(true) { session.cook_full(index) } else { session.cook().clone() };
-    let graph = session.pkg.graph(index)?;
+    let full = if index != session.graph || boolp(parameters, "full") == Some(true) {
+        Some(session.cook_full(index))
+    } else {
+        session.cook();
+        None
+    };
+    let cooked = full.as_ref().unwrap_or(&session.cooked);
+    let mut definitions = std::collections::HashMap::with_capacity(cooked.nodes.len());
+    for node in &session.pkg.graph(index)?.nodes {
+        definitions.entry(node.id).or_insert(node.def.as_str());
+    }
     Ok(json!({
         "ms": cooked.ms,
+        "gpuOperations": cooked.gpu_work.operations,
+        "gpuDispatches": cooked.gpu_work.dispatches,
+        "gpuTransfers": {
+            "inputUploadBytes": cooked.gpu_work.input_upload_bytes,
+            "reusedInputBytes": cooked.gpu_work.reused_input_bytes,
+            "deviceCopyBytes": cooked.gpu_work.device_copy_bytes,
+            "readbackBytes": cooked.gpu_work.readback_bytes,
+        },
         "nodes": cooked.nodes.iter().map(|(id, result)| {
-            let node = graph.node(*id).ok();
-            json!({"id": id.0, "def": node.map(|node| node.def.clone()), "ms": result.ms, "cached": result.cached, "error": result.error,
-                   "size": result.outputs.first().and_then(materialcraft_eval::NodeOutput::as_image).map(|image| [image.width(), image.height()])})
+            json!({"id": id.0, "def": definitions.get(id), "ms": result.ms, "cached": result.cached, "backend": result.backend(), "gpu": result.gpu.as_deref(), "error": result.error,
+                   "size": result.outputs.first().and_then(materialcraft_eval::NodeOutput::image_info).map(|(size, _)| size)})
         }).collect::<Vec<_>>(),
     }))
 }

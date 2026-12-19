@@ -23,12 +23,33 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
 
 fn rect_of(parameters: &J) -> Option<[f32; 4]> {
     let values = parameters.get("rect")?.as_array()?;
-    let value: Vec<f32> = values.iter().filter_map(J::as_f64).map(|value| value as f32).filter(|value| value.is_finite()).collect();
-    (value.len() == 4).then(|| [value[0].clamp(-1e7, 1e7), value[1].clamp(-1e7, 1e7), value[2].clamp(10.0, 1e6), value[3].clamp(10.0, 1e6)])
+    let [x, y, width, height] = values.as_slice() else { return None };
+    let [x, y, width, height] = [x.as_f64()? as f32, y.as_f64()? as f32, width.as_f64()? as f32, height.as_f64()? as f32];
+    let (width, height) = (width.max(10.0), height.max(10.0));
+    ((x + width).is_finite() && (y + height).is_finite()).then_some([x, y, width, height])
 }
 
 fn color_of(parameters: &J) -> Option<[f32; 4]> {
     materialcraft_core::parse_color(parameters.get("color")?)
+}
+
+/// The colour of a new frame without one given: a light, translucent colour whose hue follows the frame's id, so
+/// neighbouring frames differ. Ids step the hue by the golden ratio, which spreads consecutive frames apart.
+fn frame_color(id: u64) -> [f32; 4] {
+    let hue = ((id as f64 * 0.618_033_988_75).fract() * 6.0) as f32;
+    let (saturation, value) = (0.9_f32, 1.0_f32);
+    let chroma = value * saturation;
+    let x = chroma * (1.0 - (hue % 2.0 - 1.0).abs());
+    let [r, g, b] = match hue as u32 {
+        0 => [chroma, x, 0.0],
+        1 => [x, chroma, 0.0],
+        2 => [0.0, chroma, x],
+        3 => [0.0, x, chroma],
+        4 => [x, 0.0, chroma],
+        _ => [chroma, 0.0, x],
+    }
+    .map(|channel| materialcraft_core::srgb_to_linear(channel + value - chroma));
+    [r, g, b, 0.251]
 }
 
 fn frame_add(session: &mut Session, parameters: &J) -> Result<J> {
@@ -41,13 +62,14 @@ fn frame_add(session: &mut Session, parameters: &J) -> Result<J> {
     };
 
     let title = strp(parameters, "title").unwrap_or("Frame").to_string();
-    let color = color_of(parameters).unwrap_or([materialcraft_core::srgb_to_linear(0.102), materialcraft_core::srgb_to_linear(0.553), 1.0, 0.251]);
+    let color = color_of(parameters);
     let title_visible = boolp(parameters, "titleVisible").unwrap_or(true);
     let description = strp(parameters, "description").unwrap_or("").to_string();
 
     session.edit("Add frame", |session| {
         let mut items = target.items(session)?;
         let id = target.next_id(session, &items)?;
+        let color = color.unwrap_or_else(|| frame_color(id));
         items.frames.push(Frame { id, title, title_visible, description, rect, color });
         target.replace(session, items)?;
         session.annotation_target = target;
@@ -106,7 +128,7 @@ fn frame_move(session: &mut Session, parameters: &J) -> Result<J> {
     let target = crate::AnnotationTarget::resolve(session, parameters)?;
     let id = u64p(parameters, "id").ok_or_else(|| bad("graph.frame.move", "`id` is required"))?;
     let offset = point(parameters, "by").ok_or_else(|| bad("graph.frame.move", "`by` is required"))?;
-    let offset = crate::graph_grid::snap_position(offset, boolp(parameters, "snapToGrid").unwrap_or(false));
+    let offset = crate::graph_grid::snap_position(offset, session.snap_grid(boolp(parameters, "snapToGrid").unwrap_or(false)));
     let items = target.items(session)?;
     let frame = items.frames.iter().find(|frame| frame.id == id).ok_or_else(|| bad("graph.frame.move", "frame does not exist"))?;
     let contents = target.capture_frame(session, frame)?;
@@ -116,4 +138,18 @@ fn frame_move(session: &mut Session, parameters: &J) -> Result<J> {
 
         Ok(J::Null)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_color;
+
+    #[test]
+    fn new_frames_get_translucent_colours_that_differ_from_their_neighbours() {
+        let colours: Vec<[f32; 4]> = (1..=6).map(frame_color).collect();
+
+        assert!(colours.iter().all(|colour| colour[3] > 0.0 && colour[3] < 0.5), "translucent");
+        assert!(colours.windows(2).all(|pair| pair[0] != pair[1]), "consecutive frames differ");
+        assert!(colours.iter().all(|colour| colour[..3].iter().all(|channel| (0.0..=1.0).contains(channel))), "in range");
+    }
 }
