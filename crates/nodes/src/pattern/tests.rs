@@ -2351,6 +2351,28 @@ fn streamed_analytic_draws_keep_the_accumulated_pixels_and_bounded_work() {
 }
 
 #[test]
+fn mixed_shapes_stream_in_raster_order_and_charge_deferred_draws() {
+    // Each inner iteration draws a pyramid before its squares. Raster order puts
+    // all the squares first, including those in the final partial chunk.
+    let mut graph = nested_square_draws(24);
+    let pyramid = graph.add(PatternNodeKind::Quadrant).unwrap();
+    graph.nodes[8].children[0] = Some(pyramid);
+    graph.nodes[10].parameters = graph.nodes[9].parameters.clone();
+    graph.nodes[10].parameters.insert("patterntype".into(), Value::Int(8));
+    graph.nodes[10].parameters.insert("opacity".into(), Value::Float(0.75));
+
+    let retained = render_with_visit_limit(&graph, 1024).unwrap().remove(0);
+    let streamed = render_with_visit_limit(&graph, 64).unwrap().remove(0);
+    assert_eq!(streamed.data(), retained.data());
+    assert!(streamed.data().iter().any(|value| *value > 1.0));
+
+    // Reverse the ranks. The repeated draws now have to wait for the last square.
+    graph.nodes[9].parameters.insert("patterntype".into(), Value::Int(8));
+    graph.nodes[10].parameters.insert("patterntype".into(), Value::Int(2));
+    assert!(render_with_visit_limit(&graph, 64).unwrap_err().contains("execution budget"));
+}
+
+#[test]
 fn streamed_squares_charge_the_tile_copies_after_the_first() {
     let mut graph = nested_square_draws(21);
     // Each of the 84 draws covers 12,484 horizontal copies and a single row of tiles.

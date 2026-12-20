@@ -116,44 +116,49 @@ struct TerminalSiblings {
     discarded: bool,
 }
 
-fn uniform_deep_draws(root: Option<u32>, nodes: &PatternNodes) -> bool {
+// Analytic shapes have a fixed raster order. Bitmap slots instead acquire ranks on first use.
+fn deep_draw_shapes(root: Option<u32>, nodes: &PatternNodes) -> Option<(i32, i32)> {
     let mut pending: Vec<_> = root.into_iter().map(|id| (id, 0_u8)).collect();
     let mut seen = BTreeSet::new();
     let mut order = None;
+    let mut first = i32::MAX;
+    let mut last = i32::MIN;
     while let Some((id, depth)) = pending.pop() {
         if !seen.insert((id, depth)) {
             continue;
         }
-        let Some(&(node, _, _)) = nodes.get(&id) else { return false };
+        let &(node, _, _) = nodes.get(&id)?;
         let quadrant = node.kind == PatternNodeKind::Quadrant;
         if quadrant {
             let literal = |name: &str| node.parameters.get(name).map_or(Some(0), Value::as_i32);
-            let Some(shape) = literal("patterntype") else { return false };
+            let shape = literal("patterntype")?;
             if shape != 0 {
                 // A drawing first-level quadrant can require reordering across outer iterations.
-                let Some(blend @ 0..=2) = literal("blendingmode") else { return false };
+                let Some(blend @ 0..=2) = literal("blendingmode") else { return None };
                 let (pattern, filter) = if image_pattern(shape) {
-                    let Some(slot) = literal("imageindex").and_then(|index| fixed_image_slot(shape, index)) else { return false };
-                    let Some(filter @ 0..=2) = literal("imagefiltering") else { return false };
+                    let slot = fixed_image_slot(shape, literal("imageindex")?)?;
+                    let Some(filter @ 0..=2) = literal("imagefiltering") else { return None };
                     if slot >= crate::MAX_IMAGE_INPUTS as i32 {
-                        return false;
+                        return None;
                     }
                     (256 + slot, filter)
                 } else if (2..=16).contains(&shape) {
                     (shape, 0)
                 } else {
-                    return false;
+                    return None;
                 };
-                let rank = (pattern, filter, blend != 0);
-                if depth < 2 || *order.get_or_insert(rank) != rank {
-                    return false;
+                first = first.min(pattern);
+                last = last.max(pattern);
+                let rank = (filter, blend != 0);
+                if depth < 2 || (last >= 256 && first != last) || *order.get_or_insert(rank) != rank {
+                    return None;
                 }
             }
         }
         let child_depth = (depth + u8::from(quadrant)).min(2);
         pending.extend(node.children.iter().flatten().map(|&child| (child, child_depth)));
     }
-    order.is_some()
+    order.map(|_| (first, last))
 }
 
 pub(super) fn quadrant_mode(kind: PatternNodeKind, name: &str) -> bool {
@@ -574,9 +579,10 @@ fn evaluate(
     let mut saved_property_work = 0_usize;
     let mut property_work = visit_limit.saturating_mul(5).saturating_mul(DrawingExpressions::FULL_COST);
     let mut cached_stream_allowance = visit_limit;
-    let mut accounted_stamps = 0;
+    let mut accounted_stamps = 0_usize;
     let stream_chunk = (visit_limit / 4).clamp(1, 4_096);
-    let mut uniform_order = None;
+    let mut draw_shapes = None;
+    let mut deferred = Vec::new();
     let mut raster_work = raster::RasterWork::new(context.w, context.h);
     raster_work.device_execution = traversal_stats;
     let mut repeated_roots = None;
@@ -590,8 +596,10 @@ fn evaluate(
     let mixed_depth_runs = if grayscale && matches!(opacity_depth, 8..=10) {
         // A single tiling axis can order fixed-image draws differently from analytic draws.
         let [tile_x, tile_y] = context.tiling_axes();
-        let fixed_image =
-            opacity_depth <= 9 && tile_x == tile_y && !image_slots.is_empty() && *uniform_order.get_or_insert_with(|| uniform_deep_draws(graph.root, &nodes));
+        let fixed_image = opacity_depth <= 9
+            && tile_x == tile_y
+            && !image_slots.is_empty()
+            && draw_shapes.get_or_insert_with(|| deep_draw_shapes(graph.root, &nodes)).is_some_and(|(first, last)| first == last);
         MixedDepthRuns::new(context, opacity_depth, fixed_image)
     } else {
         None
@@ -610,7 +618,7 @@ fn evaluate(
                       max_depth: u32,
                       runtime_image_selector: bool,
                       raster_work: &mut raster::RasterWork|
-     -> Result<bool, String> {
+     -> Result<Option<usize>, String> {
         // Without subtree reordering, equal-ranked stamps can be composited in traversal order
         // Reuse storage while preserving every F32 addition
         if stamps.len() >= stream_chunk
@@ -621,8 +629,24 @@ fn evaluate(
             && order.underfilled.is_none()
             && order.seven_level_runs.is_none()
             && order.repeated_six_level.is_none()
-            && *uniform_order.get_or_insert_with(|| uniform_deep_draws(graph.root, &nodes))
+            && let Some((first, last)) = *draw_shapes.get_or_insert_with(|| deep_draw_shapes(graph.root, &nodes))
+            && (first == last || order.quadrant_fork.is_none())
         {
+            // Only the first shape can finish before the traversal ends. Keep every later
+            // shape in encounter order, including draws that precede the first chunk.
+            if first != last {
+                stamps.retain(|stamp| {
+                    if stamp.pattern == first {
+                        return true;
+                    }
+                    deferred.push(stamp.clone());
+                    false
+                });
+                if stamps.is_empty() {
+                    return Ok(Some(0));
+                }
+            }
+
             // These stamps have already been composited when the next chunk starts
             order.quadrant_fork = None;
             raster_work.streaming = true;
@@ -669,11 +693,12 @@ fn evaluate(
                 )?;
                 raster_work.background = Some(image);
             }
+            let drawn = stamps.len();
             stamps.clear();
-            return Ok(true);
+            return Ok(Some(drawn));
         }
 
-        Ok(false)
+        Ok(None)
     };
 
     let mut immediate = None;
@@ -1093,11 +1118,14 @@ fn evaluate(
             remaining += 1;
         }
         let retained = stamps.len();
-        if stream(&mut stamps, &mut order, max_depth, runtime_image_selector, &mut raster_work)? {
+        if let Some(drawn) = stream(&mut stamps, &mut order, max_depth, runtime_image_selector, &mut raster_work)? {
+            // Leave deferred visits charged. If a chunk mixes cached and fresh draws,
+            // refund only the work we know was submitted without a cache hit.
+            let submitted = accounted_stamps.saturating_sub(retained - drawn);
             // Other cached draws, including direct repetitions, have a separate bounded allowance
-            let cached_credit = (retained - accounted_stamps).min(cached_stream_allowance);
+            let cached_credit = (drawn - submitted).min(cached_stream_allowance);
             cached_stream_allowance -= cached_credit;
-            remaining = remaining.saturating_add(accounted_stamps + cached_credit);
+            remaining = remaining.saturating_add(submitted + cached_credit);
             accounted_stamps = 0;
         }
         // The count and its assignments have run. A single repetition with no initial
@@ -1124,6 +1152,12 @@ fn evaluate(
         }
         pending.extend(repeated);
         pending.extend(children.drain(..).rev().map(|visit| (visit, 0)));
+    }
+
+    if !deferred.is_empty() {
+        // The rasterizer's stable sort puts the tail's first shape before all deferred draws.
+        deferred.append(&mut stamps);
+        stamps = deferred;
     }
 
     let mut groups = [&[][..]; SEVEN_LEVEL_RUN_ORDER.len()];
