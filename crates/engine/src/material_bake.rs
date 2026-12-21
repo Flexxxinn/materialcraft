@@ -114,7 +114,7 @@ pub fn export_to(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>, emi
             }
 
             let options = MaterialOptions::from_params(graph, p, read)?;
-            let cooked = options.cook_outputs(s, request.graph, selected)?;
+            let cooked = options.cook_outputs(s, &request)?;
             crate::file_cmds::encode_outputs(graph, &cooked, &request, emit)?;
             return Ok(json!({"gpuOperations": cooked.gpu_work.operations, "gpuDispatches": cooked.gpu_work.dispatches}));
         }
@@ -139,12 +139,8 @@ pub fn export_to(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>, emi
     };
 
     let options = MaterialOptions::from_params(graph, p, read)?;
-    // Separate maps exports can overwrite each other. Only siblings sharing a selected
-    // stem need a cook to determine their extension. MaterialX versions its textures.
-    let probes = match (materialx, selected) {
-        (false, Some(ids)) => map_probes(graph, ids),
-        _ => Vec::new(),
-    };
+    // MaterialX versions its textures. Maps sharing a stem may have different extensions.
+    let probes = if materialx { Vec::new() } else { request.filename_probes(graph, |id, _| materialcraft_formats::safe_file_name(id)) };
     let cooked = options.cook_output_images(s, request.graph, selected, &probes)?;
     let mut report = encode_maps(graph, &cooked, &request, materialx, scale, normal_y_down, emit)?;
 
@@ -162,21 +158,6 @@ pub fn export_to(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>, emi
     report["gpuDispatches"] = json!(cooked.gpu_work.dispatches);
     report["material"] = interface;
     Ok(report)
-}
-
-fn map_probes(graph: &Graph, selected: &[String]) -> Vec<NodeId> {
-    let stems: BTreeSet<_> = selected.iter().map(|id| materialcraft_formats::safe_file_name(id).to_lowercase()).collect();
-    let index = GraphIndex::new(graph);
-    graph
-        .nodes
-        .iter()
-        .filter(|node| node.def == "output" && !index.incoming(node.id).is_empty())
-        .filter(|node| {
-            let id = materialcraft_eval::identifier(node);
-            !selected.contains(&id) && stems.contains(&materialcraft_formats::safe_file_name(&id).to_lowercase())
-        })
-        .map(|node| node.id)
-        .collect()
 }
 
 fn shader_input(usage: &str) -> Option<&'static str> {

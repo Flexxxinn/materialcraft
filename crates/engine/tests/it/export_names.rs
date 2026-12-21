@@ -216,13 +216,18 @@ fn selecting_a_map_skips_failed_or_scalar_siblings_but_not_selected_errors() {
         let node = graph.node_mut(sibling).unwrap();
         node.def = def.into();
         node.params.clear();
-        let export = |id: &str| materialcraft_engine::material_bake::export(&s, &json!({"profile":"maps", "outputs":[id]}), |_| Ok(Vec::new()));
+        for profile in [None, Some("maps")] {
+            let export = |id: &str| materialcraft_engine::material_bake::export(&s, &json!({"profile":profile, "outputs":[id]}), |_| Ok(Vec::new()));
 
-        let (files, report) = export("map?").unwrap();
+            let (files, report) = export("map?").unwrap();
 
-        assert_eq!(files.len(), 1);
-        assert_eq!(report["maps"][0]["identifier"], "map?");
-        assert!(export("map*").is_err(), "{def} cannot supply a selected image");
+            assert_eq!(files.len(), 1);
+            assert!(files[0].file.ends_with("map_.png"), "{}", files[0].file);
+            if profile.is_some() {
+                assert_eq!(report["maps"][0]["identifier"], "map?");
+            }
+            assert!(export("map*").is_err(), "{def} cannot supply a selected image");
+        }
     }
 }
 

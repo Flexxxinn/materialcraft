@@ -530,7 +530,7 @@ fn save(_: &mut Session, _: &J) -> Result<J> {
 /// Cook the requested graph at full size and encode its requested outputs (`pattern` names files)
 pub fn export_outputs(s: &Session, request: &ExportRequest) -> Result<Vec<Exported>> {
     let options = crate::MaterialOptions { size: request.size, ..Default::default() };
-    let cooked = options.cook_outputs(s, request.graph, request.outputs.as_deref())?;
+    let cooked = options.cook_outputs(s, request)?;
     let mut files = Vec::new();
     encode_outputs(s.pkg.graph(request.graph)?, &cooked, request, &mut |file| {
         files.push(file);
@@ -545,15 +545,32 @@ pub(crate) fn encode_outputs(
     request: &ExportRequest,
     emit: &mut dyn FnMut(Exported) -> Result<()>,
 ) -> Result<()> {
-    let mut names = std::collections::HashSet::new();
+    let mut names = std::collections::HashMap::new();
+    let mut planned = Vec::new();
     for (id, usage, identifier, image) in materialcraft_eval::outputs(graph, cooked) {
-        let Some(image) = image.filter(|_| request.includes(&identifier)) else { continue };
+        let Some(image) = image else { continue };
 
         let file = format!("{}.{}", output_name(&request.pattern, &graph.name, &identifier, usage), request.format);
-        if !names.insert(file.to_lowercase()) {
-            return Err(bad("file.export", format!("duplicate export filename `{file}`: use unique output identifiers or a different filename pattern")));
+        let selected = request.includes(&identifier);
+        if let Some((other, included)) = names.insert(file.to_lowercase(), (identifier.clone(), selected))
+            && (selected || included)
+        {
+            return Err(bad(
+                "file.export",
+                format!("duplicate export filename `{file}` for `{other}` and `{identifier}`: use unique identifiers or a different pattern"),
+            ));
         }
+        if selected {
+            planned.push((id, usage, identifier, image, file));
+        }
+    }
 
+    if planned.is_empty() {
+        let reason = if request.outputs.is_some() { "the selected outputs are not connected" } else { "the graph has no connected output nodes" };
+        return Err(bad("file.export", reason));
+    }
+
+    for (id, usage, identifier, image, file) in planned {
         let depth = request.depth.unwrap_or_else(|| Depth::from_format(cooked.nodes.get(&id).map_or(graph.format, |result| result.base.format)));
 
         // Keep grayscale float exports scene-linear unless the caller picks a color space
@@ -563,11 +580,6 @@ pub(crate) fn encode_outputs(
                 && !request.color_spaces.contains_key(&identifier));
         let bytes = encode(image, &request.format, depth, srgb)?;
         emit(Exported { file, bytes })?;
-    }
-
-    if names.is_empty() {
-        let reason = if request.outputs.is_some() { "the selected outputs are not connected" } else { "the graph has no connected output nodes" };
-        return Err(bad("file.export", reason));
     }
 
     Ok(())

@@ -153,8 +153,10 @@ impl MaterialOptions {
         Ok(cooked)
     }
 
-    pub(crate) fn cook_outputs(&self, session: &Session, index: usize, selected: Option<&[String]>) -> Result<Cooked> {
-        self.cook_output_images(session, index, selected, &[])
+    pub(crate) fn cook_outputs(&self, session: &Session, request: &crate::ExportRequest) -> Result<Cooked> {
+        let graph = session.pkg.graph(request.graph)?;
+        let probes = request.filename_probes(graph, |id, usage| materialcraft_formats::output_name(&request.pattern, &graph.name, id, usage));
+        self.cook_output_images(session, request.graph, request.outputs.as_deref(), &probes)
     }
 
     pub(crate) fn cook_output_images(&self, session: &Session, index: usize, selected: Option<&[String]>, probes: &[NodeId]) -> Result<Cooked> {

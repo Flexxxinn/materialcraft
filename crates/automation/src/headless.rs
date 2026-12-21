@@ -303,7 +303,8 @@ impl Headless {
                 Staged::Local(file) => {
                     // A complete material may have appeared while this selection cooked.
                     let preserve = p["profile"] == "materialx" && p["outputs"].is_array() && Path::new(&path).ends_with("material.mtlx");
-                    file.publish(!preserve).map_err(|e| AutomationError::Io(e.to_string()))?;
+                    let result = if preserve { file.publish_new() } else { file.publish(true) };
+                    result.map_err(|e| AutomationError::Io(e.to_string()))?;
                 }
                 Staged::Workspace(file) => file.publish()?,
             }

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value as J;
 
-use materialcraft_core::Graph;
+use materialcraft_core::{Graph, NodeId};
 use materialcraft_formats::Depth;
 
 use crate::commands::{bad, strp, u64p};
@@ -76,37 +76,40 @@ impl ExportRequest {
             color_spaces: color_spaces(p.get("colorSpaces"), &identifiers, &graph.name)?,
         };
         if request.outputs.is_some() {
-            request.check_selection(graph, strp(p, "profile"))?;
+            request.check_selection(graph)?;
         }
         Ok(request)
     }
 
-    /// A later selection in the same folder must not replace a different map from this graph
-    fn check_selection(&self, graph: &Graph, profile: Option<&str>) -> Result<()> {
+    fn check_selection(&self, graph: &Graph) -> Result<()> {
         let connected: HashSet<_> = graph.connections.iter().map(|wire| wire.to).collect();
-        let mut names = HashMap::new();
-        for node in graph.nodes.iter().filter(|node| node.def == "output") {
+        for node in graph.nodes.iter().filter(|node| node.def == "output" && !connected.contains(&node.id)) {
             let id = materialcraft_eval::identifier(node);
-            let selected = self.includes(&id);
-            if !connected.contains(&node.id) {
-                if selected {
-                    return Err(bad(CMD, format!("selected output `{id}` is not connected")));
-                }
-                continue;
-            }
-
-            // Named profiles need the cooked pixels to distinguish PNG from EXR
-            if profile.is_some() {
-                continue;
-            }
-            let stem = materialcraft_formats::output_name(&self.pattern, &graph.name, &id, materialcraft_eval::output_usage(node));
-            if let Some((other, included)) = names.insert(stem.to_lowercase(), (id.clone(), selected))
-                && (selected || included)
-            {
-                return Err(bad(CMD, format!("outputs `{other}` and `{id}` share filename stem `{stem}`: use unique identifiers or a different pattern")));
+            if self.includes(&id) {
+                return Err(bad(CMD, format!("selected output `{id}` is not connected")));
             }
         }
         Ok(())
+    }
+
+    /// Only siblings sharing a selected stem need a cook to tell whether they can write the same file.
+    pub(crate) fn filename_probes(&self, graph: &Graph, stem: impl Fn(&str, &str) -> String) -> Vec<NodeId> {
+        if self.outputs.is_none() {
+            return Vec::new();
+        }
+        let connected: HashSet<_> = graph.connections.iter().map(|wire| wire.to).collect();
+        let mut selected = HashSet::new();
+        let mut siblings = Vec::new();
+        for node in graph.nodes.iter().filter(|node| node.def == "output" && connected.contains(&node.id)) {
+            let id = materialcraft_eval::identifier(node);
+            let name = stem(&id, materialcraft_eval::output_usage(node)).to_lowercase();
+            if self.includes(&id) {
+                selected.insert(name);
+            } else {
+                siblings.push((node.id, name));
+            }
+        }
+        siblings.into_iter().filter_map(|(id, name)| selected.contains(&name).then_some(id)).collect()
     }
 
     /// Whether the output named `identifier` is written
