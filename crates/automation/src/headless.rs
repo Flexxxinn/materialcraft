@@ -64,6 +64,11 @@ fn read_trusted(path: &str) -> Result<Vec<u8>, AutomationError> {
     Ok(bytes)
 }
 
+fn publish_selected_document(file: materialcraft_engine::formats::StagedFile, textures: &[String]) -> Result<(), AutomationError> {
+    // A competing document can reference the same content-addressed textures. Unlinking them could break it.
+    file.publish_new().map_err(|error| AutomationError::Io(format!("{error}. Textures already published by this export: {}", json!(textures))))
+}
+
 impl Headless {
     pub fn new(mut session: Session, fs: Filesystem) -> Headless {
         session.install_blur_factory(materialcraft_render::blur_executor);
@@ -297,15 +302,23 @@ impl Headless {
             return Err(error);
         }
         let mut report = report?;
+        let selected_material = self.trusted() && p["profile"] == "materialx" && p["outputs"].is_array();
+        if selected_material {
+            // A competing export may have finished during the cook. Drop the staged batch before exposing any texture.
+            let document = Path::new(dir).join("material.mtlx");
+            match std::fs::symlink_metadata(&document) {
+                Ok(_) => return Err(AutomationError::Io(format!("{} already exists", document.display()))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(AutomationError::Io(format!("{}: {error}", document.display()))),
+            }
+        }
         let mut written = Vec::new();
         for (path, output) in staged {
             match output {
-                Staged::Local(file) => {
-                    // A complete material may have appeared while this selection cooked.
-                    let preserve = p["profile"] == "materialx" && p["outputs"].is_array() && Path::new(&path).ends_with("material.mtlx");
-                    let result = if preserve { file.publish_new() } else { file.publish(true) };
-                    result.map_err(|e| AutomationError::Io(e.to_string()))?;
+                Staged::Local(file) if selected_material && Path::new(&path).ends_with("material.mtlx") => {
+                    publish_selected_document(file, &written)?;
                 }
+                Staged::Local(file) => file.publish(true).map_err(|e| AutomationError::Io(e.to_string()))?,
                 Staged::Workspace(file) => file.publish()?,
             }
             written.push(path);

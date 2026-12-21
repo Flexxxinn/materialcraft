@@ -18,6 +18,16 @@ mod end_merge_tests {
         let error = headless.export(&params).unwrap_err();
         assert!(error.to_string().contains("material.mtlx"), "{error}");
         assert_eq!(std::fs::read(&document).unwrap(), prior);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "a known conflict must not publish textures");
+
+        // A document can also appear after the batch check. Its textures can have the same hashed names.
+        let texture = dir.path().join("basecolor-shared.png");
+        std::fs::write(&texture, b"shared").unwrap();
+        let staged = materialcraft_engine::formats::StagedFile::write(&document, b"selection").unwrap();
+        let error = crate::headless::publish_selected_document(staged, &[texture.display().to_string()]).unwrap_err();
+        assert!(error.to_string().contains("basecolor-shared.png"), "{error}");
+        assert_eq!(std::fs::read(&texture).unwrap(), b"shared");
+        assert_eq!(std::fs::read(&document).unwrap(), prior);
 
         params["outputs"] = serde_json::Value::Null;
         headless.export(&params).unwrap();

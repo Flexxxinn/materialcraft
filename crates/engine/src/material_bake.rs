@@ -1,4 +1,7 @@
 //! Inspect and evaluate the published graph through the same CPU cook as an authoring document.
+mod planned_map;
+
+use planned_map::PlannedMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 use craft_texture::Kind;
@@ -198,17 +201,6 @@ fn normal_y_down(index: &GraphIndex<'_>, cooked: &Cooked, output: NodeId) -> boo
     }
 
     false
-}
-
-struct PlannedMap<'a> {
-    flip_y: bool,
-    usage: &'static str,
-    identifier: String,
-    image: &'a craft_texture::Image,
-    stem: String,
-    ext: &'static str,
-    depth: Depth,
-    srgb: bool,
 }
 
 fn flip_normal([r, g, b, a]: [f32; 4]) -> [f32; 4] {
