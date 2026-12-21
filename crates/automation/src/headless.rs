@@ -249,6 +249,10 @@ impl Headless {
             }
             files.xml().map_err(|error| bad(error.to_string()))?.len()
         };
+        // The workspace has already resolved and authorized its destination
+        let local = if self.trusted() { std::fs::canonicalize(&destination).ok() } else { None };
+        let saved = local.as_deref().and_then(Path::to_str).unwrap_or(&destination);
+        self.session.record_saved_header(saved);
         self.session.path = Some(path.clone());
         self.session.modified = false;
         Ok(file_cmds::save_result(&mut self.session, &path, bytes))

@@ -39,7 +39,8 @@ impl OpenDocument {
         }
     }
 
-    fn restore(&mut self, snapshot: Snapshot) {
+    fn restore(&mut self, mut snapshot: Snapshot) {
+        snapshot.pkg.format_version = self.pkg.format_version.take();
         self.pkg = snapshot.pkg;
         self.graph = snapshot.graph.min(self.pkg.graphs.len().saturating_sub(1));
         self.selection = snapshot.selection;

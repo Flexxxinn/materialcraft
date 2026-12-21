@@ -54,14 +54,9 @@ impl crate::Session {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn refresh_saved_links(&mut self, path: &str) {
-        use materialcraft_formats::sbs::library;
-        use std::path::Path;
-
-        let file = Path::new(path);
-        // A successful SBS save writes the schema even when the graph did not change.
-        // Refresh the header without treating it as an edit to the callers.
+    /// Record a successful save at its resolved destination. Confined callers must
+    /// not trigger catalog reads or use the workspace-relative name as a cache key.
+    pub fn record_saved_header(&mut self, path: &str) {
         if let Some((_, schema)) = release_header(path, &self.pkg) {
             self.pkg.format_version = Some(schema.to_owned());
         }
@@ -69,11 +64,26 @@ impl crate::Session {
             && release_header(path, source).is_some()
         {
             Arc::make_mut(source).format_version.clone_from(&self.pkg.format_version);
+            // Headless saves do not run the native catalog refresh
+            for package in std::iter::once(&mut self.pkg).chain(self.documents.values_mut().map(|document| &mut document.pkg)) {
+                if let Some(snapshot) = package.dependencies.get_mut(path) {
+                    *snapshot = Arc::clone(source);
+                }
+            }
         }
         self.local_link_advice.remove(path);
         for document in self.documents.values_mut() {
             document.local_link_advice.remove(path);
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn refresh_saved_links(&mut self, path: &str) {
+        use materialcraft_formats::sbs::library;
+        use std::path::Path;
+
+        self.record_saved_header(path);
+        let file = Path::new(path);
         let mut changed = BTreeSet::new();
         if let Ok(root) = library::root().canonicalize()
             && file.starts_with(&root)
@@ -129,6 +139,7 @@ impl crate::Session {
     }
 
     pub(crate) fn discard_source_changes(&mut self, path: &str) {
+        let changed = BTreeSet::from([path.to_string()]);
         self.linked_sources.remove(path);
         self.pkg.dependencies.remove(path);
         for document in self.documents.values_mut() {
@@ -137,20 +148,31 @@ impl crate::Session {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut package = self.pkg.clone();
-
-            // Include inactive dependents so closing a source also refreshes their references
-            package.graphs.extend(self.documents.values().flat_map(|document| document.pkg.graphs.iter().cloned()));
-            package.dependencies = self.linked_sources.clone();
-            let pending = references(&package);
-            for warning in self.load_sources(&mut package, pending).warnings {
+            // Include linked metadata as well as graph instances in inactive callers
+            let mut pending = references(&self.pkg);
+            pending.extend(self.documents.values().flat_map(|document| references(&document.pkg)));
+            let mut package = Package { dependencies: self.linked_sources.clone(), ..Default::default() };
+            let report = self.load_sources(&mut package, pending);
+            for warning in report.warnings {
                 self.warn(warning);
             }
 
             self.linked_sources.extend(package.dependencies);
+            let refresh = |package: &Package, advice: &mut BTreeMap<String, String>| {
+                advice.remove(path);
+                if let Some(message) = report.local.get(path)
+                    && crate::linked_packages::reaches(package, &changed, &self.linked_sources)
+                {
+                    advice.insert(path.to_owned(), message.clone());
+                }
+            };
+            refresh(&self.pkg, &mut self.local_link_advice);
+            for document in self.documents.values_mut() {
+                refresh(&document.pkg, &mut document.local_link_advice);
+            }
         }
 
-        self.refresh_links_from(BTreeSet::from([path.to_string()]));
+        self.refresh_links_from(changed);
         self.library_installed();
     }
 }

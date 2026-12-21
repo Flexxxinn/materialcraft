@@ -393,7 +393,9 @@ impl Session {
         }
     }
 
-    fn restore(&mut self, s: Snapshot) {
+    fn restore(&mut self, mut s: Snapshot) {
+        // Keep the header last written to disk across undo and redo
+        s.pkg.format_version = self.pkg.format_version.take();
         self.pkg = s.pkg;
         self.graph = s.graph.min(self.pkg.graphs.len().saturating_sub(1));
         self.selection = s.selection;

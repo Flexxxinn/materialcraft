@@ -463,6 +463,62 @@ fn older_link_warns_until_the_source_is_saved_separately() {
 }
 
 #[test]
+fn undo_in_active_and_inactive_documents_preserves_the_saved_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("source.sbs");
+    let schema = formats::sbs::output_format_version(None);
+    let (mut package, id) = source();
+    package.format_version = Some("0.1.3".into());
+    for inactive in [false, true] {
+        let mut session = Session::new(package.clone());
+        execute(&mut session, "graph.node.param", &json!({"id": id, "param": "color", "value": [0.2, 0.3, 0.4, 1.0]})).unwrap();
+        execute(&mut session, "file.save", &json!({"path":file})).unwrap();
+        if inactive {
+            open(&mut session, &package, dir.path().join("other.sbs").to_str().unwrap());
+        }
+        assert!(session.undo_document(0).unwrap().is_some());
+        assert_eq!(session.package(0).unwrap().format_version.as_deref(), Some(schema));
+        assert!(session.redo_document(0).unwrap().is_some());
+        assert_eq!(session.package(0).unwrap().format_version.as_deref(), Some(schema));
+    }
+}
+
+#[test]
+fn discarding_a_link_updates_header_advice_only_for_its_callers() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("source.sbs");
+    let (source, _) = source();
+    let mut session = Session::new(source);
+    execute(&mut session, "file.save", &json!({"path":file})).unwrap();
+    let current = std::fs::read_to_string(&file).unwrap();
+    let old = current.replacen(formats::sbs::output_format_version(None), "0.1.3", 1);
+    let mut target = Package::new("Target");
+    target.graphs.push(float_graph("Target"));
+    let mut callers = Vec::new();
+    for name in ["first.sbs", "second.sbs"] {
+        callers.push(open(&mut session, &target, dir.path().join(name).to_str().unwrap()));
+        execute(&mut session, "graph.instance.add", &json!({"document":0, "graph":"Source"})).unwrap();
+    }
+    let unrelated = open(&mut session, &target, dir.path().join("other.sbs").to_str().unwrap());
+    for (disk, expected) in [(&old, 1), (&current, 0)] {
+        file_cmds::open_file(&mut session, file.to_str().unwrap()).unwrap();
+        let document = session.document_id;
+        let value = session.graph().unwrap().nodes.iter().find(|node| node.def == "uniform").unwrap().id;
+        execute(&mut session, "graph.node.param", &json!({"id":value, "param":"color", "value":[0.9, 0.3, 0.1, 1.0]})).unwrap();
+        session.activate_document(callers[0]).unwrap();
+        std::fs::write(&file, disk).unwrap();
+        execute(&mut session, "package.close", &json!({"document":document, "discard":true})).unwrap();
+
+        for &caller in &callers {
+            session.activate_document(caller).unwrap();
+            assert_eq!(session.local_link_advice.len(), expected);
+        }
+        session.activate_document(unrelated).unwrap();
+        assert!(session.local_link_advice.is_empty());
+    }
+}
+
+#[test]
 fn instance_defaults_follow_current_source_inputs_before_and_after_save() {
     for linked in [false, true] {
         let directory = std::env::temp_dir().join(format!("materialcraft-current-inputs-{}-{linked}", std::process::id()));

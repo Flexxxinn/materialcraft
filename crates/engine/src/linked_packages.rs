@@ -15,7 +15,7 @@ fn references(package: &Package) -> impl Iterator<Item = &str> {
         .filter(|path| !path.is_empty())
 }
 
-fn reaches(package: &Package, changed: &BTreeSet<String>, sources: &BTreeMap<String, Arc<Package>>) -> bool {
+pub(crate) fn reaches(package: &Package, changed: &BTreeSet<String>, sources: &BTreeMap<String, Arc<Package>>) -> bool {
     if changed.is_empty() {
         return false;
     }

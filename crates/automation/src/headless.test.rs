@@ -25,6 +25,41 @@ mod end_merge_tests {
     }
 
     #[test]
+    fn saving_a_link_updates_only_its_callers_after_a_successful_headless_write() {
+        use materialcraft_engine::{file_cmds, formats::sbs};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("source.sbs");
+        let schema = sbs::output_format_version(None);
+        for confined in [false, true] {
+            let mut session = materialcraft_engine::new_session();
+            let xml = String::from_utf8(sbs::write_sbs(&session.pkg).unwrap()).unwrap().replacen(schema, "0.1.3", 1);
+            std::fs::write(&file, xml).unwrap();
+            let key = file.canonicalize().unwrap().to_string_lossy().into_owned();
+            session.local_link_advice.insert(key.clone(), "source advice".into());
+            session.local_link_advice.insert("other.sbs".into(), "other advice".into());
+            file_cmds::open_file(&mut session, &key).unwrap();
+            let mut denied = Headless::new(session, Filesystem::Denied);
+            assert!(denied.save(None).is_err());
+            assert_eq!(denied.session.pkg.format_version.as_deref(), Some("0.1.3"));
+
+            let mut writer = if confined {
+                let workspace = crate::AuthorizedWorkspace::new(Some(dir.path()), Some(dir.path())).unwrap();
+                Headless::confined(denied.into_session(), workspace)
+            } else {
+                Headless::new(denied.into_session(), Filesystem::TrustedLocal)
+            };
+            writer.save(confined.then_some("source.sbs")).unwrap();
+            let mut saved = writer.into_session();
+            assert_eq!(saved.pkg.format_version.as_deref(), Some(schema));
+            saved.activate_document(0).unwrap();
+            assert_eq!(saved.local_link_advice.len(), 1);
+            assert!(saved.local_link_advice.contains_key("other.sbs"));
+            assert_eq!(saved.pkg.dependencies[&key].format_version.as_deref(), Some(schema));
+        }
+    }
+
+    #[test]
     fn headless_png_renders_the_material_assigned_to_a_mesh_group() {
         let session = materialcraft_engine::new_session();
         let mut headless = Headless::new(session, Filesystem::Denied);
