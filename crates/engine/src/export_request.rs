@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value as J;
 
@@ -66,7 +66,7 @@ impl ExportRequest {
             Some(_) => return Err(bad(CMD, "`outputs` must be a list of output identifiers")),
         };
 
-        Ok(Self {
+        let request = Self {
             graph: graph_index,
             format,
             pattern: strp(p, "pattern").unwrap_or("$(graph)_$(identifier)").to_string(),
@@ -74,7 +74,40 @@ impl ExportRequest {
             size: export_size(CMD, p.get("size"))?,
             outputs,
             color_spaces: color_spaces(p.get("colorSpaces"), &identifiers, &graph.name)?,
-        })
+        };
+        if request.outputs.is_some() {
+            request.check_selection(graph, strp(p, "profile"))?;
+        }
+        Ok(request)
+    }
+
+    /// A later selection in the same folder must not replace a different map from this graph
+    fn check_selection(&self, graph: &Graph, profile: Option<&str>) -> Result<()> {
+        let connected: HashSet<_> = graph.connections.iter().map(|wire| wire.to).collect();
+        let mut names = HashMap::new();
+        for node in graph.nodes.iter().filter(|node| node.def == "output") {
+            let id = materialcraft_eval::identifier(node);
+            let selected = self.includes(&id);
+            if !connected.contains(&node.id) {
+                if selected {
+                    return Err(bad(CMD, format!("selected output `{id}` is not connected")));
+                }
+                continue;
+            }
+
+            let stem = match profile {
+                // MaterialX versions each texture by its content
+                Some("materialx") => continue,
+                Some("maps") => materialcraft_formats::safe_file_name(&id),
+                _ => materialcraft_formats::output_name(&self.pattern, &graph.name, &id, materialcraft_eval::output_usage(node)),
+            };
+            if let Some((other, included)) = names.insert(stem.to_lowercase(), (id.clone(), selected))
+                && (selected || included)
+            {
+                return Err(bad(CMD, format!("outputs `{other}` and `{id}` share filename stem `{stem}`: use unique identifiers or a different pattern")));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the output named `identifier` is written

@@ -134,6 +134,14 @@ impl MaterialOptions {
     pub(crate) fn cook_outputs(&self, session: &Session, index: usize, selected: Option<&[String]>) -> Result<Cooked> {
         let mut cooked = self.cook(session, index, selected, None)?;
         let graph = session.pkg.graph(index)?;
+        if let Some(ids) = selected {
+            for node in graph.nodes.iter().filter(|node| node.def == "output" && cooked.image(node.id, 0).is_none()) {
+                let id = materialcraft_eval::identifier(node);
+                if ids.contains(&id) {
+                    return Err(bad("file.export", format!("selected output `{id}` produced no image")));
+                }
+            }
+        }
         // Map encoding only reads output images. Profile encoders still consult upstream node parameters.
         for node in graph.nodes.iter().filter(|node| node.def != "output") {
             if let Some(result) = cooked.nodes.get_mut(&node.id) {

@@ -158,6 +158,53 @@ fn export_writes_only_the_selected_outputs_in_their_color_spaces() {
 }
 
 #[test]
+fn explicit_exports_reject_a_disconnected_map_before_emitting_any_file() {
+    let (mut s, outputs) = session();
+    s.graph_mut().unwrap().connections.retain(|wire| wire.to != NodeId(outputs[1]));
+    for profile in [None, Some("maps"), Some("materialx")] {
+        let request = json!({"outputs": ["first", "second"], "profile": profile});
+        let mut emitted = Vec::new();
+
+        let result = materialcraft_engine::material_bake::export_to(&s, &request, |_| Ok(Vec::new()), &mut |file| {
+            emitted.push(file.file);
+            Ok(())
+        });
+
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("second") && error.contains("not connected"), "{request}: {error}");
+        assert!(emitted.is_empty(), "{request}: {emitted:?}");
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn separate_selections_reject_colliding_map_names() {
+    let (mut s, outputs) = session();
+    for (id, name) in outputs.iter().zip(["map?", "map*"]) {
+        execute(&mut s, "graph.node.param", &json!({"id": id, "param": "identifier", "value": name})).unwrap();
+    }
+    let dir = TempDir::new("selection");
+    let sentinel = b"previous export";
+    std::fs::write(dir.0.join("map_.png"), sentinel).unwrap();
+
+    for id in ["map?", "map*"] {
+        for request in [json!({"dir": dir.0, "outputs": [id], "pattern": "$(identifier)"}), json!({"dir": dir.0, "outputs": [id], "profile": "maps"})] {
+            let error = execute(&mut s, "file.export", &request).unwrap_err().to_string();
+
+            assert!(error.contains("filename") && error.contains("map?") && error.contains("map*"), "{request}: {error}");
+            assert_eq!(std::fs::read(dir.0.join("map_.png")).unwrap(), sentinel);
+            assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+        }
+    }
+
+    // Collisions between two unselected outputs do not block an independent map
+    let source = s.graph().unwrap().input_of(NodeId(outputs[0]), "input").unwrap().from;
+    execute(&mut s, "graph.node.add", &json!({"def": "output", "params": {"identifier": "third"}, "connectFrom": {"node": source.0}})).unwrap();
+    execute(&mut s, "file.export", &json!({"dir": dir.0, "outputs": ["third"], "pattern": "$(identifier)"})).unwrap();
+    assert!(dir.0.join("third.png").is_file());
+}
+
+#[test]
 fn export_requests_name_existing_outputs_and_color_spaces() {
     let (s, _) = session();
     let request = ExportRequest::from_params(&s, &json!({"outputs": ["first"], "colorSpaces": {"first": "Linear"}})).unwrap();
