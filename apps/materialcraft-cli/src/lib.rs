@@ -260,6 +260,12 @@ fn export(a: &ExportArgs, out: &mut dyn Write) -> Result<(), CliError> {
     p["format"] = json!(a.format);
     p["depth"] = json!(a.depth);
     p["pattern"] = json!(a.pattern);
+    if !a.output_id.is_empty() {
+        p["outputs"] = json!(a.output_id);
+    }
+    if !a.color_space.is_empty() {
+        p["colorSpaces"] = Value::Object(a.color_space.iter().map(|entry| (entry.id.clone(), json!(entry.value))).collect());
+    }
     p["profile"] = json!(a.profile.map(|profile| profile.name()));
     p["normalFormat"] = json!(a.normal_format.map(|format| format.name()));
     if let Some(scale) = a.displacement_scale.and_then(serde_json::Number::from_f64) {

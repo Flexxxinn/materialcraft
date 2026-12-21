@@ -676,6 +676,14 @@ TextureCraft requests `--profile maps` at its texture set's resolution and suppl
 
 The CLI's `--graph-path` selects a literal SBS path, including a numeric name, while `--graph` retains numeric-index shorthand.
 
+To check a single map, look up its output identifier with `materialcraft-cli info Oak.mcmat`. For example, if the identifier is `basecolor`, export its linear values with the longer side set to 512 pixels:
+
+```sh
+materialcraft-cli export Oak.mcmat build/check --output-id basecolor --color-space basecolor=linear --size 512
+```
+
+Repeat `--output-id` to cook the selected maps and their dependencies. Without it, export includes all connected outputs. Use `--color-space ID=SPACE` once per output to override the encoding without changing the selection. Choose `srgb` to apply the sRGB curve, `linear` for linear color or `raw` for data. Other outputs keep their usage defaults. Named profiles still require linear values for EXR and the MaterialX profile requires linear data for scalar and normal inputs.
+
 The `materialx` profile writes `material.mtlx` with relative texture paths and an OpenPBR surface. Color textures default to sRGB PNG, data textures to linear 16-bit PNG, and out-of-range values to floating-point EXR. Both bake profiles write tangent-space Y+ normals. A directly connected Normal node supplies its evaluated convention, including through routing dots. Other normal sources default to Y+. Use `--normal-format directx` for a Y− source or `--normal-format opengl` for Y+. OpenPBR scalar and normal inputs require linear data. Height becomes signed EXR displacement in scene units using `(height - 0.5) × displacementScale`. The CLI accepts `--displacement-scale`. MaterialX texture filenames include a hash of the output name and bytes. Re-export writes the document last and keeps earlier texture versions, so a failed export leaves the previous material usable. Outputs without an OpenPBR connection are written alongside the document and listed in `unmapped`.
 
 The named profiles choose their own file names and formats. Use `--format` and `--pattern` with plain image export. Omitting `depth` from a plain PNG export writes resolved U8 outputs at 8 bits and higher-precision outputs at 16 bits. An explicit depth applies to all selected outputs within the chosen format's limits. `--normal-format` applies to both named profiles, and `--displacement-scale` applies to MaterialX. Profile EXR files are linear. Leave the color space automatic, or choose linear or raw explicitly.
