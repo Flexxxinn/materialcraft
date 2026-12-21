@@ -4,6 +4,27 @@ mod end_merge_tests {
     use serde_json::json;
 
     #[test]
+    fn linked_header_advice_stays_local_when_an_agent_inspects_the_same_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = "caller.sbs";
+        let mut session = materialcraft_engine::new_session();
+        std::fs::write(directory.path().join(path), materialcraft_engine::formats::sbs::write_sbs(&session.pkg).unwrap()).unwrap();
+        session.path = Some(path.into());
+        session.load_warnings.push("ordinary warning".into());
+        session.local_link_advice.push("local source.sbs advice".into());
+        let mut trusted = Headless::new(session, Filesystem::TrustedLocal);
+        assert_eq!(trusted.inspect()["package"]["warnings"], json!(["ordinary warning", "local source.sbs advice"]));
+
+        let workspace = crate::AuthorizedWorkspace::new(Some(directory.path()), None).unwrap();
+        let mut agent = Headless::confined(trusted.into_session(), workspace);
+        let report = agent.open(path).unwrap();
+        assert_eq!(report["package"]["warnings"], json!(["ordinary warning"]));
+        assert!(!report.to_string().contains("local source.sbs advice"));
+        let mut denied = Headless::new(agent.into_session(), Filesystem::Denied);
+        assert_eq!(denied.inspect()["package"]["warnings"], json!(["ordinary warning"]));
+    }
+
+    #[test]
     fn headless_png_renders_the_material_assigned_to_a_mesh_group() {
         let session = materialcraft_engine::new_session();
         let mut headless = Headless::new(session, Filesystem::Denied);

@@ -171,6 +171,7 @@ pub(crate) fn reset_package(session: &mut Session, package: Package, path: Optio
     session.modified = false;
     session.dirty = true;
     session.load_warnings.clear();
+    session.local_link_advice.clear();
 }
 
 fn has_extension(path: &str, ext: &str) -> bool {
@@ -204,7 +205,7 @@ fn open_resolved(
     bytes: &[u8],
     name: Option<String>,
     linked: &dyn Fn(&str) -> Option<Vec<u8>>,
-    load: impl FnOnce(&mut Session, &mut Package) -> Vec<String>,
+    load: impl FnOnce(&mut Session, &mut Package) -> crate::linked_files::LinkWarnings,
 ) -> Result<()> {
     // Headless opens bypass command dispatch, so publish the tab after choosing the entry graph
     let opened = open_package_bytes(session, bytes, name, linked, load);
@@ -217,7 +218,7 @@ fn open_package_bytes(
     bytes: &[u8],
     name: Option<String>,
     linked: &dyn Fn(&str) -> Option<Vec<u8>>,
-    load: impl FnOnce(&mut Session, &mut Package) -> Vec<String>,
+    load: impl FnOnce(&mut Session, &mut Package) -> crate::linked_files::LinkWarnings,
 ) -> Result<()> {
     let name = name.map(|path| crate::document_path::normalize(&path));
     if let Some(name) = &name
@@ -241,8 +242,9 @@ fn open_package_bytes(
 
     let link_warnings = load(session, &mut read.pkg);
     let (path, recovery_origin) = if read.warnings.is_empty() { (name, None) } else { (None, name) };
-    read.warnings.extend(link_warnings);
+    read.warnings.extend(link_warnings.warnings);
     session.open_package(read.pkg, path)?;
+    session.local_link_advice = link_warnings.local;
     session.recovery_origin = recovery_origin;
     for warning in &read.warnings {
         session.warn(warning.clone());

@@ -121,7 +121,13 @@ impl Headless {
 
     pub fn inspect(&mut self) -> Value {
         self.session.cook_if_dirty();
-        inspect::session(&self.session, None)
+        let mut report = inspect::session(&self.session, None);
+        if self.trusted()
+            && let Some(warnings) = report.pointer_mut("/package/warnings").and_then(Value::as_array_mut)
+        {
+            warnings.extend(self.session.local_link_advice.iter().cloned().map(Value::String));
+        }
+        report
     }
 
     pub fn command_list(&self, filter: Option<&str>) -> Value {

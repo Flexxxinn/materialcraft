@@ -110,6 +110,7 @@ pub fn console(app: &mut MaterialCraftApp, ui: &mut Ui) {
         .iter()
         .map(|line| (if line.starts_with(materialcraft_engine::WARNING_PREFIX) { EventLevel::Warning } else { EventLevel::Info }, line.clone()))
         .collect();
+    lines.extend(app.session.local_link_advice.iter().map(|line| (EventLevel::Warning, format!("{}{line}", materialcraft_engine::WARNING_PREFIX))));
     // Placeholders for missing SBS nodes are already listed in the warnings, so they get one line
     let (failed, placeholders) = app.session.cook_failures();
     lines.extend(failed.into_iter().map(|(id, error)| (EventLevel::Error, format!("node {}: {error}", id.0))));

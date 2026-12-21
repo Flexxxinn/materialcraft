@@ -411,6 +411,7 @@ fn older_link_warns_until_the_source_is_saved_separately() {
     file_cmds::open_bytes_scoped(&mut denied, &std::fs::read(&caller).unwrap(), caller.to_str().unwrap(), &|_| None).unwrap();
     assert!(denied.load_warnings.iter().any(|warning| warning.contains("missing or inaccessible dependency")));
     assert!(denied.load_warnings.iter().all(|warning| !warning.contains("0.1.3")));
+    assert!(denied.local_link_advice.is_empty());
 
     let reopen = |file: &std::path::Path| {
         let mut fresh = Session::new(Package::new("Initial"));
@@ -420,9 +421,19 @@ fn older_link_warns_until_the_source_is_saved_separately() {
 
     let mut loaded = reopen(&caller);
 
-    assert_eq!(loaded.load_warnings.len(), 1, "{:?}", loaded.load_warnings);
-    let warning = &loaded.load_warnings[0];
+    assert!(loaded.load_warnings.is_empty(), "{:?}", loaded.load_warnings);
+    assert_eq!(loaded.local_link_advice.len(), 1, "{:?}", loaded.local_link_advice);
+    let warning = &loaded.local_link_advice[0];
     assert!(warning.contains("source.sbs") && warning.contains("0.1.3") && warning.contains(schema), "{warning}");
+    assert!(warning.contains("writable copy") && warning.contains("relink"), "{warning}");
+    let inspection = materialcraft_engine::inspect::session(&loaded, None);
+    assert!(!inspection["package"]["warnings"].to_string().contains("0.1.3"));
+    assert!(!inspection["log"].to_string().contains("0.1.3"));
+    let caller_id = loaded.document_id;
+    loaded.activate_document(0).unwrap();
+    assert!(loaded.local_link_advice.is_empty());
+    loaded.activate_document(caller_id).unwrap();
+    assert_eq!(loaded.local_link_advice.len(), 1);
     assert!(!loaded.modified);
     execute(&mut loaded, "file.save", &json!({})).unwrap();
     assert_eq!(std::fs::read_to_string(&linked).unwrap(), old);
@@ -433,6 +444,7 @@ fn older_link_warns_until_the_source_is_saved_separately() {
 
     assert_eq!(std::fs::read(&caller).unwrap(), before);
     assert!(migrated.load_warnings.is_empty(), "{:?}", migrated.load_warnings);
+    assert!(migrated.local_link_advice.is_empty());
     let instance = migrated.graph().unwrap().nodes.iter().find(|node| node.def == "graph_instance").unwrap().id;
     let original = [0.25, 0.5, 0.75, 1.0];
     assert_instance_color(&mut migrated, instance, original);
