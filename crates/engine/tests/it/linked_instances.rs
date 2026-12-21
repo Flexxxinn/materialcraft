@@ -529,6 +529,32 @@ fn discarding_a_changed_link_and_replacing_its_dependency_refresh_transitive_adv
 }
 
 #[test]
+fn saving_a_copy_over_a_closed_link_preserves_the_clean_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("source.sbs");
+    let caller = dir.path().join("caller.sbs");
+    let (package, _) = source();
+    let mut session = Session::new(package);
+    execute(&mut session, "file.save", &json!({"path":linked})).unwrap();
+    let mut target = Package::new("Caller");
+    target.graphs.push(float_graph("Caller"));
+    open(&mut session, &target, caller.to_str().unwrap());
+    execute(&mut session, "graph.instance.add", &json!({"document":0, "graph":"Source"})).unwrap();
+    execute(&mut session, "file.save", &json!({})).unwrap();
+    execute(&mut session, "package.close", &json!({"document":0})).unwrap();
+    let path = session.path.clone();
+    let key = linked.canonicalize().unwrap().to_string_lossy().into_owned();
+    assert!(!session.modified);
+    assert_eq!(session.pkg.dependencies[&key].graphs[0].name, "Source");
+
+    execute(&mut session, "file.saveCopyAs", &json!({"path":linked})).unwrap();
+
+    assert_eq!(session.pkg.dependencies[&key].graphs[0].name, "Caller");
+    assert_eq!(session.path, path);
+    assert!(!session.modified);
+}
+
+#[test]
 fn discarding_a_link_updates_header_advice_only_for_its_callers() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source.sbs");

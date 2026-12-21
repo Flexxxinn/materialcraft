@@ -57,23 +57,58 @@ impl crate::Session {
     /// Record a successful save at its resolved destination. Confined callers must
     /// not trigger catalog reads or use the workspace-relative name as a cache key.
     pub fn record_saved_header(&mut self, path: &str) {
+        self.update_saved_header(path);
+        self.record_saved_copy(path);
+    }
+
+    fn update_saved_header(&mut self, path: &str) {
         if let Some((_, schema)) = release_header(path, &self.pkg) {
             self.pkg.format_version = Some(schema.to_owned());
         }
-        if let Some(source) = self.linked_sources.get_mut(path)
-            && release_header(path, source).is_some()
-        {
-            Arc::make_mut(source).format_version.clone_from(&self.pkg.format_version);
-            // Headless saves do not run the native catalog refresh
-            for package in std::iter::once(&mut self.pkg).chain(self.documents.values_mut().map(|document| &mut document.pkg)) {
-                if let Some(snapshot) = package.dependencies.get_mut(path) {
-                    *snapshot = Arc::clone(source);
-                }
+    }
+
+    /// Publish the package we just wrote. A second read can fail even after a successful write.
+    fn replace_saved_link(&mut self, path: &str) -> BTreeSet<String> {
+        let mut changed = BTreeSet::new();
+        if let Some(previous) = self.linked_sources.get_mut(path) {
+            let mut source = self.pkg.clone();
+            source.dependencies.clear();
+            if !crate::file_cmds::is_mcraft(path) {
+                source.format_version = Some(materialcraft_formats::sbs::output_format_version(source.format_version.as_deref()).to_owned());
             }
+            if previous.graphs != source.graphs || previous.resources != source.resources || previous.name != source.name {
+                changed.insert(path.to_owned());
+            }
+            *previous = Arc::new(source);
         }
-        self.local_link_advice.remove(path);
+        changed
+    }
+
+    pub(crate) fn record_saved_copy(&mut self, path: &str) {
+        if self.linked_sources.contains_key(path) {
+            let modified = self.modified;
+            let changed = self.replace_saved_link(path);
+            self.refresh_links_from(changed);
+            // The source may itself depend on the copy. Invalidate its cook without changing its saved state.
+            self.modified = modified;
+            self.library_installed();
+        }
+        self.refresh_link_advice(path);
+    }
+
+    fn refresh_link_advice(&mut self, path: &str) {
+        use crate::linked_packages::reachable;
+        let refresh = |package: &Package, advice: &mut BTreeMap<String, String>| {
+            advice.remove(path);
+            if reachable(package, &self.linked_sources).any(|file| file == path) {
+                *advice = reachable(package, &self.linked_sources)
+                    .filter_map(|file| header_warning(file, self.linked_sources.get(file)?).map(|message| (file.to_owned(), message)))
+                    .collect();
+            }
+        };
+        refresh(&self.pkg, &mut self.local_link_advice);
         for document in self.documents.values_mut() {
-            document.local_link_advice.remove(path);
+            refresh(&document.pkg, &mut document.local_link_advice);
         }
     }
 
@@ -82,9 +117,9 @@ impl crate::Session {
         use materialcraft_formats::sbs::library;
         use std::path::Path;
 
-        self.record_saved_header(path);
+        self.update_saved_header(path);
         let file = Path::new(path);
-        let mut changed = BTreeSet::new();
+        let mut changed = self.replace_saved_link(path);
         if let Ok(root) = library::root().canonicalize()
             && file.starts_with(&root)
         {
@@ -136,9 +171,10 @@ impl crate::Session {
         }
 
         self.refresh_links_from(changed);
+        self.refresh_link_advice(path);
     }
 
-    /// A discarded document or overwritten copy can change the entire chain of links below it.
+    /// A discarded document can change the entire chain of links below it.
     pub(crate) fn reload_closed_source(&mut self, path: &str) {
         let changed = BTreeSet::from([path.to_string()]);
         self.linked_sources.remove(path);
@@ -159,19 +195,10 @@ impl crate::Session {
                 }
                 self.linked_sources.extend(package.dependencies);
             }
-
-            let advice = |package: &Package| {
-                reachable(package, &self.linked_sources)
-                    .filter_map(|file| header_warning(file, self.linked_sources.get(file)?).map(|message| (file.to_owned(), message)))
-                    .collect()
-            };
-            self.local_link_advice = advice(&self.pkg);
-            for document in self.documents.values_mut() {
-                document.local_link_advice = advice(&document.pkg);
-            }
         }
 
         self.refresh_links_from(changed);
+        self.refresh_link_advice(path);
         self.library_installed();
     }
 }

@@ -60,6 +60,42 @@ mod end_merge_tests {
     }
 
     #[test]
+    fn confined_save_replaces_a_closed_links_contents_alongside_its_header() {
+        use materialcraft_engine::{core::Package, execute, file_cmds, formats::sbs};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.sbs");
+        let mut old = Package::new("Old");
+        old.format_version = Some("0.1.3".into());
+        old.graphs.push(materialcraft_engine::samples::template("pbr", "Old", 4).unwrap());
+        let bytes = String::from_utf8(sbs::write_sbs(&old).unwrap()).unwrap().replacen(sbs::output_format_version(None), "0.1.3", 1);
+        std::fs::write(&path, bytes).unwrap();
+        let key = path.canonicalize().unwrap().to_string_lossy().into_owned();
+        let mut session = materialcraft_engine::new_session();
+        file_cmds::open_file(&mut session, &key).unwrap();
+        let linked = session.document_id;
+        session.activate_document(0).unwrap();
+        execute(&mut session, "graph.instance.add", &json!({"document":linked, "graph":"Old"})).unwrap();
+        execute(&mut session, "package.close", &json!({"document":linked})).unwrap();
+        session.modified = false;
+        session.local_link_advice.insert(key.clone(), "source advice".into());
+        let mut replacement = Package::new("New");
+        replacement.graphs.push(materialcraft_engine::samples::template("pbr", "Replacement", 4).unwrap());
+        file_cmds::open_bytes(&mut session, &sbs::write_sbs(&replacement).unwrap(), None).unwrap();
+
+        let workspace = crate::AuthorizedWorkspace::new(None, Some(dir.path())).unwrap();
+        let mut writer = Headless::confined(session, workspace);
+        writer.save(Some("source.sbs")).unwrap();
+        let mut saved = writer.into_session();
+        let cached = &saved.package(0).unwrap().dependencies[&key];
+        assert_eq!(cached.graphs[0].name, "Replacement");
+        assert_eq!(cached.format_version.as_deref(), Some(sbs::output_format_version(None)));
+        saved.activate_document(0).unwrap();
+        assert!(saved.modified);
+        assert!(saved.local_link_advice.is_empty());
+    }
+
+    #[test]
     fn headless_png_renders_the_material_assigned_to_a_mesh_group() {
         let session = materialcraft_engine::new_session();
         let mut headless = Headless::new(session, Filesystem::Denied);

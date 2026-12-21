@@ -255,6 +255,8 @@ impl Headless {
         // The workspace has already resolved and authorized its destination
         let local = if self.trusted() { std::fs::canonicalize(&destination).ok() } else { None };
         let saved = local.as_deref().and_then(Path::to_str).unwrap_or(&destination);
+        // Refresh the open document under its new resolved identity, then return the caller's path.
+        self.session.path = Some(saved.to_owned());
         self.session.record_saved_header(saved);
         self.session.path = Some(path.clone());
         self.session.modified = false;
