@@ -390,6 +390,59 @@ fn assert_instance_color(session: &mut Session, instance: NodeId, expected: [f32
 }
 
 #[test]
+fn older_link_warns_until_the_source_is_saved_separately() {
+    let directory = tempfile::tempdir().unwrap();
+    let linked = directory.path().join("source.sbs");
+    let caller = directory.path().join("caller.sbs");
+    let (package, value) = source();
+    let mut session = Session::new(package);
+    execute(&mut session, "graph.exposed.add", &json!({"id": "tint", "bind": {"node": value, "param": "color"}})).unwrap();
+    execute(&mut session, "file.save", &json!({"path": linked})).unwrap();
+    let mut target = Package::new("Target");
+    target.graphs.push(float_graph("Target"));
+    open(&mut session, &target, caller.to_str().unwrap());
+    session.graph_mut().unwrap().size = [4; 2];
+    execute(&mut session, "graph.instance.add", &json!({"document": 0, "graph": "Source"})).unwrap();
+    execute(&mut session, "file.save", &json!({})).unwrap();
+    let schema = formats::sbs::output_format_version(None);
+    let old = std::fs::read_to_string(&linked).unwrap().replacen(schema, "0.1.3", 1);
+    std::fs::write(&linked, &old).unwrap();
+    let mut denied = Session::new(Package::new("Initial"));
+    file_cmds::open_bytes_scoped(&mut denied, &std::fs::read(&caller).unwrap(), caller.to_str().unwrap(), &|_| None).unwrap();
+    assert!(denied.load_warnings.iter().any(|warning| warning.contains("missing or inaccessible dependency")));
+    assert!(denied.load_warnings.iter().all(|warning| !warning.contains("0.1.3")));
+
+    let reopen = |file: &std::path::Path| {
+        let mut fresh = Session::new(Package::new("Initial"));
+        file_cmds::open_file(&mut fresh, file.to_str().unwrap()).unwrap();
+        fresh
+    };
+
+    let mut loaded = reopen(&caller);
+
+    assert_eq!(loaded.load_warnings.len(), 1, "{:?}", loaded.load_warnings);
+    let warning = &loaded.load_warnings[0];
+    assert!(warning.contains("source.sbs") && warning.contains("0.1.3") && warning.contains(schema), "{warning}");
+    assert!(!loaded.modified);
+    execute(&mut loaded, "file.save", &json!({})).unwrap();
+    assert_eq!(std::fs::read_to_string(&linked).unwrap(), old);
+    let before = std::fs::read(&caller).unwrap();
+
+    execute(&mut reopen(&linked), "file.save", &json!({})).unwrap();
+    let mut migrated = reopen(&caller);
+
+    assert_eq!(std::fs::read(&caller).unwrap(), before);
+    assert!(migrated.load_warnings.is_empty(), "{:?}", migrated.load_warnings);
+    let instance = migrated.graph().unwrap().nodes.iter().find(|node| node.def == "graph_instance").unwrap().id;
+    let original = [0.25, 0.5, 0.75, 1.0];
+    assert_instance_color(&mut migrated, instance, original);
+    execute(&mut migrated, "graph.node.param", &json!({"id": instance, "param": "tint", "value": [0.5, 0.25, 0.75, 1.0]})).unwrap();
+    assert_instance_color(&mut migrated, instance, [0.5, 0.25, 0.75, 1.0]);
+    execute(&mut migrated, "edit.undo", &json!({})).unwrap();
+    assert_instance_color(&mut migrated, instance, original);
+}
+
+#[test]
 fn instance_defaults_follow_current_source_inputs_before_and_after_save() {
     for linked in [false, true] {
         let directory = std::env::temp_dir().join(format!("materialcraft-current-inputs-{}-{linked}", std::process::id()));

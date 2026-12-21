@@ -175,6 +175,23 @@ fn read_references(package: &mut Package, pending: Vec<String>, catalog_read: im
     resolve_with_catalog(package, pending, &load_file, catalog_read)
 }
 
+/// Report the loaded snapshot without probing the filesystem or suggesting edits to library aliases
+fn header_warning(path: &str, source: &Package) -> Option<String> {
+    let version = source.format_version.as_deref()?;
+    let (_, extension) = path.rsplit_once('.')?;
+    if path.contains("://") || !extension.eq_ignore_ascii_case(materialcraft_formats::sbs::SBS_EXT) || version.trim().is_empty() {
+        return None;
+    }
+
+    let schema = materialcraft_formats::sbs::output_format_version(Some(version));
+    (schema != version).then(|| {
+        format!(
+            "Linked SBS `{path}` loaded with formatVersion {version}. Saving the caller leaves it unchanged. \
+             To update it to {schema}, back up the linked file, open it separately and check for import warnings before saving in place."
+        )
+    })
+}
+
 fn resolve_with_catalog(
     package: &mut Package,
     mut pending: Vec<String>,
@@ -190,6 +207,7 @@ fn resolve_with_catalog(
         }
 
         if let Some(source) = package.dependencies.get(&path) {
+            warnings.extend(header_warning(&path, source));
             pending.extend(references(source));
             continue;
         }
@@ -215,6 +233,7 @@ fn resolve_with_catalog(
                     }
                 }
 
+                warnings.extend(header_warning(&path, &source));
                 pending.extend(references(&source));
                 let source = Arc::new(source);
                 if catalog_source {
@@ -233,6 +252,28 @@ fn resolve_with_catalog(
 mod tests {
     use super::*;
     use std::{cell::Cell, sync::Arc};
+
+    #[test]
+    fn cached_legacy_links_warn_once_without_reading_unrelated_sources() {
+        let mut root = Package::new("Caller");
+        let mut old = Package::new("Old");
+        old.format_version = Some("0.1.3".into());
+        let old = Arc::new(old);
+        for path in ["linked.SBS", "unrelated.sbs", "mcraft://archive/member.sbs", "sbs://library.sbs", "bundle.mcraft"] {
+            root.dependencies.insert(path.into(), Arc::clone(&old));
+        }
+        let pending = vec!["linked.SBS".into(), "mcraft://archive/member.sbs".into(), "linked.SBS".into(), "sbs://library.sbs".into(), "bundle.mcraft".into()];
+        let reads = Cell::new(0);
+
+        let warnings = resolve(&mut root, pending, &|_| {
+            reads.set(reads.get() + 1);
+            Err("unavailable".into())
+        });
+
+        assert_eq!(reads.get(), 0);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("linked.SBS"));
+    }
 
     #[test]
     fn cached_paths_do_not_spend_the_new_dependency_read_budget() {
