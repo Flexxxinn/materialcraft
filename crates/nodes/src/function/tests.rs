@@ -52,39 +52,81 @@ fn pattern_shader_accepts_string_equality_but_not_numeric_operations() {
     }
 }
 
+fn scalar_call(graph: &mut FunctionGraph, body: FunctionGraph, wires: &[(&str, u32)]) -> u32 {
+    use materialcraft_core::{GraphInstance, GraphPort, ValueType};
+
+    let inputs: Vec<_> = wires.iter().map(|&(_, id)| id).collect();
+    let id = graph.add("instance", &inputs, None);
+    let node = graph.nodes.last_mut().unwrap();
+    let port = |name: &str| GraphPort { identifier: name.into(), type_code: ValueType::Float as u32 };
+    node.instance = Some(GraphInstance {
+        graph: "sample".into(),
+        label: String::new(),
+        package: String::new(),
+        inputs: wires.iter().map(|&(name, _)| port(name)).collect(),
+        outputs: vec![port("output")],
+        defaults: wires.iter().map(|&(name, _)| (name.into(), Value::Float(0.0))).collect(),
+    });
+    node.source = Some(Ok(std::sync::Arc::new(body)));
+    id
+}
+
+#[test]
+fn nested_graph_reads_follow_inherited_values_and_respect_local_arguments() {
+    fn reads(graph: &FunctionGraph, input: &str) -> bool {
+        compile(graph, 0).unwrap().reads_bound_input(|name| name == input)
+    }
+
+    let mut wrapper = FunctionGraph::default();
+    let leaf = FunctionGraph::input("gain", materialcraft_core::ValueType::Float);
+    wrapper.output = Some(scalar_call(&mut wrapper, leaf, &[]));
+    let mut inherited = FunctionGraph::default();
+    inherited.output = Some(scalar_call(&mut inherited, wrapper.clone(), &[]));
+    let mut wired = FunctionGraph::input("level", materialcraft_core::ValueType::Float);
+    let level = wired.output.unwrap();
+    wired.output = Some(scalar_call(&mut wired, wrapper, &[("gain", level)]));
+    let mut defaulted = wired.clone();
+    defaulted.nodes.last_mut().unwrap().inputs[0] = None;
+
+    let inputs = |gain| BTreeMap::from([("gain".into(), Value::Float(gain)), ("level".into(), Value::Float(0.5))]);
+    for gain in [0.25, 0.75] {
+        let variables = inputs(gain);
+        assert_eq!(evaluate(&inherited, &variables), Ok(Value::Float(gain)));
+        assert_eq!(evaluate(&wired, &variables), Ok(Value::Float(0.5)));
+        assert_eq!(evaluate(&defaulted, &variables), Ok(Value::Float(0.0)));
+    }
+
+    assert!(reads(&inherited, "gain"));
+    assert!(!reads(&inherited, "level"));
+    assert!(reads(&wired, "level"));
+    assert!(!reads(&wired, "gain"));
+    assert!(!reads(&defaulted, "gain"));
+    assert!(!reads(&defaulted, "level"));
+
+    let local = defaulted.output.unwrap();
+    let free = scalar_call(&mut defaulted, inherited, &[]);
+    defaulted.output = Some(defaulted.add("add", &[local, free], None));
+
+    assert_eq!(evaluate(&defaulted, &inputs(0.75)), Ok(Value::Float(0.75)));
+    assert!(reads(&defaulted, "gain"));
+}
+
 #[test]
 fn bound_pattern_arithmetic_preserves_nested_arguments_and_shared_random_draws() {
     use super::{FunctionScope, PatternExpression};
     use crate::random::FunctionRandom;
-    use materialcraft_core::{GraphInstance, GraphPort, ValueType};
-
-    fn call(graph: &mut FunctionGraph, body: FunctionGraph, wires: &[(&str, u32)]) -> u32 {
-        let inputs: Vec<_> = wires.iter().map(|&(_, id)| id).collect();
-        let id = graph.add("instance", &inputs, None);
-        let node = graph.nodes.last_mut().unwrap();
-        let port = |name: &str| GraphPort { identifier: name.into(), type_code: ValueType::Float as u32 };
-        node.instance = Some(GraphInstance {
-            graph: "sample".into(),
-            label: String::new(),
-            package: String::new(),
-            inputs: wires.iter().map(|&(name, _)| port(name)).collect(),
-            outputs: vec![port("output")],
-            defaults: wires.iter().map(|&(name, _)| (name.into(), Value::Float(0.0))).collect(),
-        });
-        node.source = Some(Ok(std::sync::Arc::new(body)));
-        id
-    }
+    use materialcraft_core::ValueType;
 
     let mut leaf = FunctionGraph::input("gain", ValueType::Float);
     let gain = leaf.output.unwrap();
     leaf.output = Some(leaf.add("rand", &[gain], None));
     let mut wrapper = FunctionGraph::default();
-    let draw = call(&mut wrapper, leaf, &[]);
+    let draw = scalar_call(&mut wrapper, leaf, &[]);
     wrapper.output = Some(wrapper.add("add", &[draw, draw], None));
     let mut graph = FunctionGraph::default();
     let range = graph.add_constant(Value::Float(0.75));
     let gain = graph.add("rand", &[range], None);
-    let twice = call(&mut graph, wrapper, &[("gain", gain)]);
+    let twice = scalar_call(&mut graph, wrapper, &[("gain", gain)]);
     graph.output = Some(graph.add("vector2", &[twice, gain], None));
 
     let program = compile(&graph, 0).unwrap();
@@ -1662,6 +1704,7 @@ fn pattern_call_arguments_follow_the_returned_channels() {
     let run = |graph: &FunctionGraph| compile(graph, 31).unwrap().evaluate(&context, &mut EvaluationState::default()).unwrap();
     let draws = [0x3f34_57e6, 0x3f5a_33c2, 0x3f46_fab2].map(f32::from_bits);
     assert_eq!(run(&graph), Value::Float3(draws));
+    assert!(!compile(&graph, 31).unwrap().reads_bound_input(|name| names.contains(&name)));
 
     let selected = graph.add("swizzle1", &[result], Some(Value::Int(0)));
     let next = graph.add("rand", &[one], None);
