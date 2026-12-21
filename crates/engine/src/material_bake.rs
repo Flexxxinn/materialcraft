@@ -141,8 +141,11 @@ pub fn export_to(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>, emi
     let options = MaterialOptions::from_params(graph, p, read)?;
     // Separate maps exports can overwrite each other. Only siblings sharing a selected
     // stem need a cook to determine their extension. MaterialX versions its textures.
-    let roots = if materialx { None } else { selected.map(|ids| map_roots(graph, ids)) };
-    let cooked = options.cook_outputs(s, request.graph, roots.as_deref().or(selected))?;
+    let probes = match (materialx, selected) {
+        (false, Some(ids)) => map_probes(graph, ids),
+        _ => Vec::new(),
+    };
+    let cooked = options.cook_output_images(s, request.graph, selected, &probes)?;
     let mut report = encode_maps(graph, &cooked, &request, materialx, scale, normal_y_down, emit)?;
 
     // Report the same graph selected by the legacy numeric coercion
@@ -161,15 +164,18 @@ pub fn export_to(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>, emi
     Ok(report)
 }
 
-fn map_roots(graph: &Graph, selected: &[String]) -> Vec<String> {
+fn map_probes(graph: &Graph, selected: &[String]) -> Vec<NodeId> {
     let stems: BTreeSet<_> = selected.iter().map(|id| materialcraft_formats::safe_file_name(id).to_lowercase()).collect();
     let index = GraphIndex::new(graph);
     graph
         .nodes
         .iter()
         .filter(|node| node.def == "output" && !index.incoming(node.id).is_empty())
-        .map(materialcraft_eval::identifier)
-        .filter(|id| stems.contains(&materialcraft_formats::safe_file_name(id).to_lowercase()))
+        .filter(|node| {
+            let id = materialcraft_eval::identifier(node);
+            !selected.contains(&id) && stems.contains(&materialcraft_formats::safe_file_name(&id).to_lowercase())
+        })
+        .map(|node| node.id)
         .collect()
 }
 
@@ -214,7 +220,7 @@ fn normal_y_down(index: &GraphIndex<'_>, cooked: &Cooked, output: NodeId) -> boo
 }
 
 struct PlannedMap<'a> {
-    id: NodeId,
+    flip_y: bool,
     usage: &'static str,
     identifier: String,
     image: &'a craft_texture::Image,
@@ -224,8 +230,28 @@ struct PlannedMap<'a> {
     srgb: bool,
 }
 
+fn flip_normal([r, g, b, a]: [f32; 4]) -> [f32; 4] {
+    [r, 1.0 - g, b, a]
+}
+
+fn needs_float(image: &craft_texture::Image, flip_y: bool) -> bool {
+    let outside = |value: &f32| !(0.0..=1.0).contains(value);
+    if flip_y && image.kind() == Kind::Color {
+        image.data().as_chunks::<4>().0.iter().any(|pixel| flip_normal(*pixel).iter().any(outside))
+    } else {
+        image.data().iter().any(outside)
+    }
+}
+
 /// Check complete names before the first callback. Borrow images to keep conversions and encoding one map at a time
-fn plan_maps<'a>(graph: &Graph, index: &GraphIndex<'_>, cooked: &'a Cooked, request: &ExportRequest, materialx: bool) -> Result<Vec<PlannedMap<'a>>> {
+fn plan_maps<'a>(
+    graph: &Graph,
+    index: &GraphIndex<'_>,
+    cooked: &'a Cooked,
+    request: &ExportRequest,
+    materialx: bool,
+    source_y_down: Option<bool>,
+) -> Result<Vec<PlannedMap<'a>>> {
     let mut names = BTreeMap::new();
     let mut planned = Vec::new();
     for (id, usage, identifier, image) in outputs(graph, cooked) {
@@ -233,7 +259,8 @@ fn plan_maps<'a>(graph: &Graph, index: &GraphIndex<'_>, cooked: &'a Cooked, requ
         let Some(image) = image.filter(|_| (selected || !materialx) && !index.incoming(id).is_empty()) else { continue };
 
         let height = materialx && usage == "height";
-        let float = height || request.depth == Some(Depth::F32) || image.data().iter().any(|value| !(0.0..=1.0).contains(value));
+        let flip_y = matches!(usage, "normal" | "coatNormal") && source_y_down.unwrap_or_else(|| normal_y_down(index, cooked, id));
+        let float = height || request.depth == Some(Depth::F32) || needs_float(image, flip_y);
         let ext = if float { "exr" } else { "png" };
         let stem = materialcraft_formats::safe_file_name(&identifier);
         if let Some((other, included)) = names.insert(format!("{stem}.{ext}").to_lowercase(), (identifier.clone(), selected))
@@ -260,7 +287,7 @@ fn plan_maps<'a>(graph: &Graph, index: &GraphIndex<'_>, cooked: &'a Cooked, requ
         }
         let depth = if float { Depth::F32 } else { request.depth.unwrap_or(if color { Depth::U8 } else { Depth::U16 }) };
         let srgb = !float && space.encodes_srgb();
-        planned.push(PlannedMap { id, usage, identifier, image, stem, ext, depth, srgb });
+        planned.push(PlannedMap { flip_y, usage, identifier, image, stem, ext, depth, srgb });
     }
     Ok(planned)
 }
@@ -279,14 +306,14 @@ fn encode_maps(
     let mut textures = Vec::new();
     let mut unmapped = Vec::new();
     let mut shader_inputs = BTreeSet::new();
-    for PlannedMap { id, usage, identifier, image, stem, ext, depth, srgb } in plan_maps(graph, &index, cooked, request, materialx)? {
+    for PlannedMap { flip_y, usage, identifier, image, stem, ext, depth, srgb } in plan_maps(graph, &index, cooked, request, materialx, source_y_down)? {
         // MaterialX takes signed scene-unit displacement and tangent-space Y-up normals
         let converted;
         let image = if materialx && usage == "height" {
             converted = image.map(Kind::Gray, |pixel| [(pixel[0] - 0.5) * scale, 0.0, 0.0, 1.0]);
             &converted
-        } else if matches!(usage, "normal" | "coatNormal") && source_y_down.unwrap_or_else(|| normal_y_down(&index, cooked, id)) {
-            converted = image.map(Kind::Color, |[r, g, b, a]| [r, 1.0 - g, b, a]);
+        } else if flip_y {
+            converted = image.map(Kind::Color, flip_normal);
             &converted
         } else {
             image

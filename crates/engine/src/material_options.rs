@@ -1,5 +1,5 @@
 use craft_texture::Image;
-use materialcraft_core::{BaseParameter, Graph, OutputFormat, SizeMode, Value};
+use materialcraft_core::{BaseParameter, Graph, GraphIndex, NodeId, OutputFormat, SizeMode, Value};
 use materialcraft_eval::Cooked;
 use materialcraft_nodes::BitmapColorSpace;
 use materialcraft_nodes::image_storage::ImageStorage;
@@ -79,14 +79,20 @@ impl MaterialOptions {
     }
 
     pub(crate) fn cook(&self, session: &Session, index: usize, selected: Option<&[String]>, max_size: Option<u32>) -> Result<Cooked> {
+        self.cook_with_probes(session, index, selected, max_size, &[])
+    }
+
+    fn cook_with_probes(&self, session: &Session, index: usize, selected: Option<&[String]>, max_size: Option<u32>, probes: &[NodeId]) -> Result<Cooked> {
         let graph = session.pkg.graph(index)?;
-        let roots = graph
+        let mut roots: Vec<_> = graph
             .nodes
             .iter()
             .filter(|node| node.def == "output")
             .filter(|node| selected.is_none_or(|ids| ids.contains(&materialcraft_eval::identifier(node))))
             .map(|node| node.id)
             .collect();
+        let required = (!probes.is_empty()).then(|| GraphIndex::new(graph).required_nodes(&roots));
+        roots.extend_from_slice(probes);
         let mut package = Cow::Borrowed(&session.pkg);
         if let Some(size) = self.size {
             let graph = package.to_mut().graph_mut(index)?;
@@ -123,16 +129,36 @@ impl MaterialOptions {
         options.bitmap_formats.clone_from(&self.input_formats);
         options.overrides.clone_from(&self.values);
 
-        let cooked = materialcraft_eval::cook(&package, index, &options, &session.cache);
-        if let Some((id, error)) = cooked.nodes.iter().find_map(|(id, r)| Some((id, r.error.as_ref()?))) {
-            return Err(bad("material.cook", format!("graph `{}`, node {}: {error}", graph.sbs_path(), id.0)));
+        let mut cooked = materialcraft_eval::cook(&package, index, &options, &session.cache);
+        let mut failed = Vec::new();
+        for (id, result) in &cooked.nodes {
+            let Some(error) = &result.error else { continue };
+            if required.as_ref().is_none_or(|nodes| nodes.contains(id)) {
+                return Err(bad("material.cook", format!("graph `{}`, node {}: {error}", graph.sbs_path(), id.0)));
+            }
+            failed.push(*id);
+        }
+        // A failed sibling may carry a placeholder image. It cannot produce a file
+        // in a separate export, so keep it out of the filename check.
+        if !failed.is_empty() {
+            let index = GraphIndex::new(graph);
+            for &probe in probes {
+                let inputs = index.required_nodes(&[probe]);
+                if failed.iter().any(|id| inputs.contains(id)) {
+                    cooked.nodes.remove(&probe);
+                }
+            }
         }
 
         Ok(cooked)
     }
 
     pub(crate) fn cook_outputs(&self, session: &Session, index: usize, selected: Option<&[String]>) -> Result<Cooked> {
-        let mut cooked = self.cook(session, index, selected, None)?;
+        self.cook_output_images(session, index, selected, &[])
+    }
+
+    pub(crate) fn cook_output_images(&self, session: &Session, index: usize, selected: Option<&[String]>, probes: &[NodeId]) -> Result<Cooked> {
+        let mut cooked = self.cook_with_probes(session, index, selected, None, probes)?;
         let graph = session.pkg.graph(index)?;
         if let Some(ids) = selected {
             for node in graph.nodes.iter().filter(|node| node.def == "output" && cooked.image(node.id, 0).is_none()) {

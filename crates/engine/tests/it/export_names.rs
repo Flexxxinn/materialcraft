@@ -205,6 +205,46 @@ fn separate_selections_reject_colliding_map_names() {
 }
 
 #[test]
+fn selecting_a_map_skips_failed_or_scalar_siblings_but_not_selected_errors() {
+    for def in ["input_value", "no_such_node"] {
+        let (mut s, outputs) = session();
+        for (&id, name) in outputs.iter().zip(["map?", "map*"]) {
+            execute(&mut s, "graph.node.param", &json!({"id": id, "param": "identifier", "value": name})).unwrap();
+        }
+        let graph = s.graph_mut().unwrap();
+        let sibling = graph.input_of(NodeId(outputs[1]), "input").unwrap().from;
+        let node = graph.node_mut(sibling).unwrap();
+        node.def = def.into();
+        node.params.clear();
+        let export = |id: &str| materialcraft_engine::material_bake::export(&s, &json!({"profile":"maps", "outputs":[id]}), |_| Ok(Vec::new()));
+
+        let (files, report) = export("map?").unwrap();
+
+        assert_eq!(files.len(), 1);
+        assert_eq!(report["maps"][0]["identifier"], "map?");
+        assert!(export("map*").is_err(), "{def} cannot supply a selected image");
+    }
+}
+
+#[test]
+fn normal_encoding_uses_the_values_after_the_y_flip() {
+    let (mut s, outputs) = session();
+    let id = NodeId(outputs[0]);
+    let source = s.graph().unwrap().input_of(id, "input").unwrap().from;
+    execute(&mut s, "graph.format", &json!({"format":"f32"})).unwrap();
+    execute(&mut s, "graph.node.base", &json!({"id":source, "format":"f32"})).unwrap();
+    execute(&mut s, "graph.node.param", &json!({"id":source, "param":"color", "value":[0.5, -1e-9, 1.0, 1.0]})).unwrap();
+    execute(&mut s, "graph.node.port_settings", &json!({"id":id, "usages":[{"name":"normal","components":"RGB"}]})).unwrap();
+
+    // The small negative component rounds to 1.0 after inversion in f32
+    for (orientation, extension) in [("directx", ".png"), ("opengl", ".exr")] {
+        let request = json!({"profile":"maps", "outputs":["first"], "normalFormat":orientation});
+        let (files, _) = materialcraft_engine::material_bake::export(&s, &request, |_| Ok(Vec::new())).unwrap();
+        assert!(files[0].file.ends_with(extension), "{orientation}: {}", files[0].file);
+    }
+}
+
+#[test]
 fn named_profiles_check_the_extension_before_emitting_any_texture() {
     let (mut s, outputs) = session();
     for (id, name, usage) in [(outputs[0], "map?", "baseColor"), (outputs[1], "map*", "roughness")] {
