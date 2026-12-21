@@ -77,7 +77,7 @@ pub(crate) async fn cook_graph<'a>(
         options
     };
 
-    sampling.context = (prepared.parent_base.size, prepared.parent_base.seed, options.max_size);
+    sampling.context = (prepared.parent_base.size, prepared.parent_base.seed, options.max_size, options.preserve_preview_lookups);
     sampling.caller_format = options.parent_base.map(|base| base.format);
     let previous = options.previous_sampling.filter(|p| p.context == sampling.context);
     let mut device_graph = None;

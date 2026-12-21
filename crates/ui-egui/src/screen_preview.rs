@@ -71,6 +71,7 @@ impl Request {
         preview.observer = None;
         preview.only = Some(vec![self.node]);
         preview.max_size = Some(self.side);
+        preview.preserve_preview_lookups = true;
         let empty = PreviewSampling::default();
         preview.previous_sampling = Some(&empty);
         // The temporary picture must not evict the full-size cache or set up a GPU device
