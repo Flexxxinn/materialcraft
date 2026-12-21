@@ -423,7 +423,7 @@ fn older_link_warns_until_the_source_is_saved_separately() {
 
     assert!(loaded.load_warnings.is_empty(), "{:?}", loaded.load_warnings);
     assert_eq!(loaded.local_link_advice.len(), 1, "{:?}", loaded.local_link_advice);
-    let warning = &loaded.local_link_advice[0];
+    let warning = loaded.local_link_advice.values().next().unwrap();
     assert!(warning.contains("source.sbs") && warning.contains("0.1.3") && warning.contains(schema), "{warning}");
     assert!(warning.contains("writable copy") && warning.contains("relink"), "{warning}");
     let inspection = materialcraft_engine::inspect::session(&loaded, None);
@@ -435,11 +435,19 @@ fn older_link_warns_until_the_source_is_saved_separately() {
     loaded.activate_document(caller_id).unwrap();
     assert_eq!(loaded.local_link_advice.len(), 1);
     assert!(!loaded.modified);
+    let before = std::fs::read(&caller).unwrap();
     execute(&mut loaded, "file.save", &json!({})).unwrap();
     assert_eq!(std::fs::read_to_string(&linked).unwrap(), old);
-    let before = std::fs::read(&caller).unwrap();
+    assert_eq!(std::fs::read(&caller).unwrap(), before);
+    assert_eq!(loaded.local_link_advice.len(), 1);
 
-    execute(&mut reopen(&linked), "file.save", &json!({})).unwrap();
+    file_cmds::open_file(&mut loaded, linked.to_str().unwrap()).unwrap();
+    execute(&mut loaded, "file.save", &json!({})).unwrap();
+    loaded.activate_document(caller_id).unwrap();
+    assert!(loaded.local_link_advice.is_empty());
+    assert!(!loaded.modified);
+    execute(&mut loaded, "file.reload", &json!({})).unwrap();
+    assert!(loaded.local_link_advice.is_empty());
     let mut migrated = reopen(&caller);
 
     assert_eq!(std::fs::read(&caller).unwrap(), before);

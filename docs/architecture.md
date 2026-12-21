@@ -320,7 +320,9 @@ When opening a caller, MaterialCraft reports numeric three-part app releases in 
 `formatVersion` of linked external SBS files. This checks the shape of the header
 without comparing release dates or versions. The advice appears in the local
 Console and in `package.warnings` from `materialcraft-cli info`. Shared session
-inspection and agent responses omit it. The check uses packages already resolved for
+inspection omits it. When the window is shared with agents or started with
+`--control`, the Console directs users to the local CLI without displaying linked
+paths or header versions in captures. The check uses packages already resolved for
 this load, including cached sources. It skips library aliases and archive members.
 Saving the caller leaves external files unchanged.
 

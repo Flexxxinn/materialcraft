@@ -11,7 +11,7 @@ mod end_merge_tests {
         std::fs::write(directory.path().join(path), materialcraft_engine::formats::sbs::write_sbs(&session.pkg).unwrap()).unwrap();
         session.path = Some(path.into());
         session.load_warnings.push("ordinary warning".into());
-        session.local_link_advice.push("local source.sbs advice".into());
+        session.local_link_advice.insert("source.sbs".into(), "local source.sbs advice".into());
         let mut trusted = Headless::new(session, Filesystem::TrustedLocal);
         assert_eq!(trusted.inspect()["package"]["warnings"], json!(["ordinary warning", "local source.sbs advice"]));
 

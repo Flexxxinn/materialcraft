@@ -1,6 +1,9 @@
 use crate::document_path;
 use materialcraft_core::Package;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(crate) fn normalize_references(package: &mut Package, path: &str) {
     for resource in &mut package.resources {
@@ -24,7 +27,15 @@ pub(crate) fn normalize_references(package: &mut Package, path: &str) {
 #[derive(Debug, Default)]
 pub(crate) struct LinkWarnings {
     pub warnings: Vec<String>,
-    pub local: Vec<String>,
+    pub local: BTreeMap<String, String>,
+}
+
+impl LinkWarnings {
+    fn check_header(&mut self, path: &str, source: &Package) {
+        if let Some(message) = header_warning(path, source) {
+            self.local.insert(path.to_owned(), message);
+        }
+    }
 }
 
 impl crate::Session {
@@ -49,6 +60,20 @@ impl crate::Session {
         use std::path::Path;
 
         let file = Path::new(path);
+        // A successful SBS save writes the schema even when the graph did not change.
+        // Refresh the header without treating it as an edit to the callers.
+        if let Some((_, schema)) = release_header(path, &self.pkg) {
+            self.pkg.format_version = Some(schema.to_owned());
+        }
+        if let Some(source) = self.linked_sources.get_mut(path)
+            && release_header(path, source).is_some()
+        {
+            Arc::make_mut(source).format_version.clone_from(&self.pkg.format_version);
+        }
+        self.local_link_advice.remove(path);
+        for document in self.documents.values_mut() {
+            document.local_link_advice.remove(path);
+        }
         let mut changed = BTreeSet::new();
         if let Ok(root) = library::root().canonicalize()
             && file.starts_with(&root)
@@ -183,7 +208,7 @@ fn read_references(package: &mut Package, pending: Vec<String>, catalog_read: im
 }
 
 /// Report the loaded snapshot without probing the filesystem or suggesting edits to library aliases
-fn header_warning(path: &str, source: &Package) -> Option<String> {
+fn release_header<'a>(path: &str, source: &'a Package) -> Option<(&'a str, &'a str)> {
     let version = source.format_version.as_deref()?;
     let (_, extension) = path.rsplit_once('.')?;
     if path.contains("://") || !extension.eq_ignore_ascii_case(materialcraft_formats::sbs::SBS_EXT) || version.trim().is_empty() {
@@ -191,13 +216,16 @@ fn header_warning(path: &str, source: &Package) -> Option<String> {
     }
 
     let schema = materialcraft_formats::sbs::output_format_version(Some(version));
-    (schema != version).then(|| {
-        format!(
-            "Linked SBS `{path}` loaded with formatVersion {version}. Saving the caller leaves it unchanged. \
-             To write schema {schema}, back up the linked file and check for import warnings before saving it separately. \
-             For protected files, save a writable copy and relink the caller."
-        )
-    })
+    (schema != version).then_some((version, schema))
+}
+
+fn header_warning(path: &str, source: &Package) -> Option<String> {
+    let (version, schema) = release_header(path, source)?;
+    Some(format!(
+        "Linked SBS `{path}` loaded with formatVersion {version}. Saving the caller leaves it unchanged. \
+         To write schema {schema}, back up the linked file and check for import warnings before saving it separately. \
+         For protected files, save a writable copy and relink the caller."
+    ))
 }
 
 fn resolve_with_catalog(
@@ -215,7 +243,7 @@ fn resolve_with_catalog(
         }
 
         if let Some(source) = package.dependencies.get(&path) {
-            report.local.extend(header_warning(&path, source));
+            report.check_header(&path, source);
             pending.extend(references(source));
             continue;
         }
@@ -241,7 +269,7 @@ fn resolve_with_catalog(
                     }
                 }
 
-                report.local.extend(header_warning(&path, &source));
+                report.check_header(&path, &source);
                 pending.extend(references(&source));
                 let source = Arc::new(source);
                 if catalog_source {
@@ -292,7 +320,7 @@ mod tests {
         assert_eq!(reads.get(), 0);
         assert!(report.warnings.is_empty());
         assert_eq!(report.local.len(), 1, "{report:?}");
-        assert!(report.local[0].contains("linked.SBS"));
+        assert!(report.local["linked.SBS"].contains("linked.SBS"));
     }
 
     #[test]

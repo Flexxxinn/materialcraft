@@ -53,6 +53,27 @@ mod open_guard_tests {
     use crate::{MaterialCraftApp, state::UiState};
 
     #[test]
+    fn linked_advice_reveals_the_console_without_sharing_file_details() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), UiState::default());
+        app.session.local_link_advice.insert("private.sbs".into(), "private.sbs loaded with formatVersion 0.1.3".into());
+        let log = app.session.log.clone();
+        let count = app.toasts.len();
+
+        crate::windows::after_open(&mut app);
+
+        assert!(app.ui.dock.is_open(crate::docking::Panel::Console));
+        assert!(app.toasts.len() > count);
+        assert_eq!(app.session.log, log);
+        let mut local = Vec::new();
+        crate::windows::append_link_advice(&mut local, &app.session, false);
+        assert!(local[0].1.contains("private.sbs"));
+        let mut shared = Vec::new();
+        crate::windows::append_link_advice(&mut shared, &app.session, true);
+        assert!(!shared.is_empty());
+        assert!(shared.iter().all(|(_, line)| !line.contains("private.sbs") && !line.contains("0.1.3")));
+    }
+
+    #[test]
     fn a_failed_open_keeps_unsaved_work_without_a_discard_prompt() {
         let mut s = materialcraft_engine::sample_session();
         s.modified = true;

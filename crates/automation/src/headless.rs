@@ -125,7 +125,7 @@ impl Headless {
         if self.trusted()
             && let Some(warnings) = report.pointer_mut("/package/warnings").and_then(Value::as_array_mut)
         {
-            warnings.extend(self.session.local_link_advice.iter().cloned().map(Value::String));
+            warnings.extend(self.session.local_link_advice.values().cloned().map(Value::String));
         }
         report
     }
