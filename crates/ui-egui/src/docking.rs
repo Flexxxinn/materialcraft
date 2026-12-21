@@ -761,12 +761,23 @@ mod tests {
     #[test]
     fn library_category_thumb_scrolls_beside_the_inner_divider() {
         use egui_kittest::kittest::{By, Queryable};
-        use materialcraft_engine::node_library::CATEGORIES;
 
+        // Overflow the tree but keep Blurs visible on both sides of the drag.
         let mut h = overflow_window(1.0);
-        h.state_mut().ui.library_expanded.extend(CATEGORIES.iter().map(|(name, _)| (*name).to_owned()));
+        h.state_mut().ui.library_expanded.extend([String::from("Filters"), String::from("Functions")]);
         h.run_steps(6);
-        assert_scrolls(&mut h, 0.0, |h| h.get(By::new().label(tr("Library categories"))).rect());
+        let tree = By::new().label(tr("Library categories"));
+        let row = By::new().role(egui::accesskit::Role::TreeItem).label(tr("Blurs"));
+        let before = h.get(tree.clone()).rect();
+        let blurs = h.get(row.clone()).rect();
+
+        // At the top of the list the thumb starts at the top right. Measure the row's movement directly.
+        let press = before.right_top() + vec2(-1.0, blurs.height() * 0.5);
+        drag_in_dock(&mut h, press);
+        let after = h.get(tree).rect();
+        let moved = h.get(row).rect();
+        assert!((after.width() - before.width()).abs() < 1.0, "Resized from {before:?} to {after:?}, press {press:?}");
+        assert!(moved.top() < blurs.top() - 5.0, "Blurs stayed at {blurs:?} -> {moved:?}, press {press:?}");
     }
 
     #[test]
