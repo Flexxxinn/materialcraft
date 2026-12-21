@@ -129,6 +129,7 @@ pub(super) fn tessellation(ui: &mut Ui, value: f32) -> EditEvents<u32> {
         .show(ui, |ui, _| {
             Slider::new(Bind::given(position as f64), 0.0..=last as f64)
                 .label(tr("Tessellation factor"))
+                .sizing(Sizing::FillWidth)
                 .step(1.0)
                 .marks_labelled(View3d::TESSELLATIONS.iter().enumerate().map(|(at, factor)| (at as f64, factor.to_string())))
                 .value_text(picked.to_string())
