@@ -581,7 +581,7 @@ fn evaluate(
     let mut cached_stream_allowance = visit_limit;
     let mut accounted_stamps = 0_usize;
     let stream_chunk = (visit_limit / 4).clamp(1, 4_096);
-    let mut draw_shapes = None;
+    let draw_shapes = if opacity_depth > 6 { deep_draw_shapes(graph.root, &nodes) } else { None };
     let mut deferred = Vec::new();
     let mut raster_work = raster::RasterWork::new(context.w, context.h);
     raster_work.device_execution = traversal_stats;
@@ -596,10 +596,7 @@ fn evaluate(
     let mixed_depth_runs = if grayscale && matches!(opacity_depth, 8..=10) {
         // A single tiling axis can order fixed-image draws differently from analytic draws.
         let [tile_x, tile_y] = context.tiling_axes();
-        let fixed_image = opacity_depth <= 9
-            && tile_x == tile_y
-            && !image_slots.is_empty()
-            && draw_shapes.get_or_insert_with(|| deep_draw_shapes(graph.root, &nodes)).is_some_and(|(first, last)| first == last);
+        let fixed_image = opacity_depth <= 9 && tile_x == tile_y && !image_slots.is_empty() && draw_shapes.is_some_and(|(first, last)| first == last);
         MixedDepthRuns::new(context, opacity_depth, fixed_image)
     } else {
         None
@@ -629,7 +626,7 @@ fn evaluate(
             && order.underfilled.is_none()
             && order.seven_level_runs.is_none()
             && order.repeated_six_level.is_none()
-            && let Some((first, last)) = *draw_shapes.get_or_insert_with(|| deep_draw_shapes(graph.root, &nodes))
+            && let Some((first, last)) = draw_shapes
             && (first == last || order.quadrant_fork.is_none())
         {
             // Only the first shape can finish before the traversal ends. Keep every later
@@ -1019,9 +1016,11 @@ fn evaluate(
                             discarded_draw = true;
                         }
                     } else {
-                        // A parent visit schedules at most four terminal children. A cached parent
-                        // still pays for its own visit or uses a bounded streaming credit below.
-                        accounted_stamps += usize::from(!reused || terminal_siblings.is_some());
+                        // Only the first shape streams. Deferred cache hits must neither spend
+                        // a streaming credit nor cancel a fresh draw's refund.
+                        if draw_shapes.is_some_and(|(first, _)| stamp.pattern == first) {
+                            accounted_stamps += usize::from(!reused || terminal_siblings.is_some());
+                        }
                         stamps.push(stamp);
                     }
                 }
@@ -1117,15 +1116,11 @@ fn evaluate(
             discard_allowance -= 1;
             remaining += 1;
         }
-        let retained = stamps.len();
         if let Some(drawn) = stream(&mut stamps, &mut order, max_depth, runtime_image_selector, &mut raster_work)? {
-            // Leave deferred visits charged. If a chunk mixes cached and fresh draws,
-            // refund only the work we know was submitted without a cache hit.
-            let submitted = accounted_stamps.saturating_sub(retained - drawn);
             // Other cached draws, including direct repetitions, have a separate bounded allowance
-            let cached_credit = (drawn - submitted).min(cached_stream_allowance);
+            let cached_credit = (drawn - accounted_stamps).min(cached_stream_allowance);
             cached_stream_allowance -= cached_credit;
-            remaining = remaining.saturating_add(submitted + cached_credit);
+            remaining = remaining.saturating_add(accounted_stamps + cached_credit);
             accounted_stamps = 0;
         }
         // The count and its assignments have run. A single repetition with no initial
