@@ -1,4 +1,4 @@
-use materialcraft_engine::{Session, command_specs, execute, sample_session};
+use materialcraft_engine::{Session, View3d, command_specs, execute, sample_session};
 use serde_json::{Value, json};
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -551,6 +551,8 @@ fn view3d_height_depth_and_level_are_clamped_and_reset() {
     assert_eq!((s.view3d.height_scale_factor(), s.view3d.tessellation), (10.0, 16.0));
     run(&mut s, "view.3d", json!({"heightScaleFactor": -1.0, "tessellation": 0}));
     assert_eq!((s.view3d.height_scale_factor(), s.view3d.tessellation), (0.0, 1.0));
+    run(&mut s, "view.3d", json!({"tessellation": 3}));
+    assert!(View3d::TESSELLATIONS.contains(&(s.view3d.tessellation as u32)), "tessellation {} is not one of the choices", s.view3d.tessellation);
     run(&mut s, "view.3d.reset", json!({}));
     assert_eq!((s.view3d.height_scale_factor(), s.view3d.height_level, s.view3d.tessellation), (1.0, 0.5, 1.0));
 }

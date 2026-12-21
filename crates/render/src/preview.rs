@@ -20,7 +20,7 @@ use materialcraft_geom::{Bvh, Mesh, OrbitCamera};
 use rayon::prelude::*;
 
 use crate::ibl::{self, EnvImage};
-use crate::relief_mesh::{ReliefMesh, subdivision_steps};
+use crate::relief_mesh::{ReliefMesh, subdivision_factor};
 
 mod output;
 mod surface;
@@ -139,7 +139,7 @@ impl Scene {
     /// `base` subdivided and moved along its normals by `depth × (height − level)`; vertices at one spot move together so it stays closed.
     pub fn displaced(base: &Mesh, height: &Image, displacement: &Displacement) -> Scene {
         // The subdivision scratch is released before tangent and BVH construction
-        let mesh = ReliefMesh::new(base, subdivision_steps(base, displacement.max_triangles)).into_raised(height, displacement);
+        let mesh = ReliefMesh::new(base, subdivision_factor(base, displacement.max_triangles)).into_raised(height, displacement);
         Scene::new(mesh)
     }
 
@@ -280,21 +280,21 @@ impl Scene {
 
     /// Reuse the subdivided mesh at this level, retaining a new one only for the interactive view.
     fn relief_mesh(&self, max_triangles: usize, retain: bool) -> Arc<ReliefMesh> {
-        let steps = subdivision_steps(&self.mesh, max_triangles);
+        let factor = subdivision_factor(&self.mesh, max_triangles);
         let mut kept = self.relief_mesh.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(relief_mesh) = kept.as_ref().filter(|relief_mesh| relief_mesh.steps == steps) {
+        if let Some(relief_mesh) = kept.as_ref().filter(|relief_mesh| relief_mesh.factor == factor) {
             return relief_mesh.clone();
         }
 
         // A delayed snapshot may refer to a different level or a relief that has since been switched off
         if !retain {
             drop(kept);
-            return Arc::new(ReliefMesh::new(&self.mesh, steps));
+            return Arc::new(ReliefMesh::new(&self.mesh, factor));
         }
 
         // Release the other level before building this one
         *kept = None;
-        let relief_mesh = Arc::new(ReliefMesh::new(&self.mesh, steps));
+        let relief_mesh = Arc::new(ReliefMesh::new(&self.mesh, factor));
         *kept = Some(relief_mesh.clone());
         relief_mesh
     }

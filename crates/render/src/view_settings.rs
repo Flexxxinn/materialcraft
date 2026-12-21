@@ -96,11 +96,7 @@ pub const RELIEF_HEIGHT_SIDE: u32 = 512;
 
 /// The triangle budget of the view's displaced mesh
 pub fn relief_triangles(view: &View3d) -> usize {
-    let tessellation = if view.tessellation.is_finite() {
-        view.tessellation.clamp(*View3d::TESSELLATION.start(), *View3d::TESSELLATION.end())
-    } else {
-        *View3d::TESSELLATION.start()
-    };
+    let tessellation = View3d::nearest_tessellation(view.tessellation);
     (VIEW_TRIANGLES as f32 * tessellation / TESSELLATION_AT_VIEW_BUDGET) as usize
 }
 

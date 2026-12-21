@@ -8,7 +8,7 @@ use craft_behavior::value::EditEvents;
 use craft_behavior::{IconId, Value as BoundValue};
 use craft_theme::Srgba;
 use craft_ui::buttons::Button;
-use craft_ui::choice::Checkbox;
+use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, FieldLayout, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::display::{Divider, Icon, Picture, PictureSize, Shade, Text};
 use craft_ui::form::{Field, SliderField, SliderFieldLayout};
@@ -115,6 +115,17 @@ fn slider(
         .inner
         .unwrap_or_default()
         .map(move |shown| if decimals == 0 { shown.round() as f32 } else { shown as f32 })
+}
+
+/// The tessellation factors as one row of segments, with the factor `value` picked
+pub(super) fn tessellation(ui: &mut Ui, value: f32) -> EditEvents<u32> {
+    let entries: Vec<Entry<u32>> = View3d::TESSELLATIONS.iter().map(|&factor| Entry::new(factor, factor.to_string())).collect();
+    let picked = View3d::nearest_tessellation(value) as u32;
+    Field::new(tr("Tessellation factor"))
+        .layout(FieldLayout::Above)
+        .show(ui, |ui, _| Segmented::new(tr("Tessellation factor"), Bind::given(picked), &entries).sizing(Sizing::FillWidth).show(ui).events)
+        .inner
+        .unwrap_or_default()
 }
 
 /// A repeat count: the track stops at `TILING_SLIDER_LIMIT` (or the value when higher) and typing reaches the engine's limit
@@ -465,7 +476,7 @@ fn material(app: &mut MaterialCraftApp, ui: &mut Ui) {
             if name == "Height" {
                 set(app, "heightScaleFactor", &slider(ui, "Height scale", view.height_scale_factor(), View3d::HEIGHT_SCALE_FACTOR, None, 3, true));
                 set(app, "heightLevel", &slider(ui, "Height level", view.height_level, View3d::HEIGHT_LEVEL, None, 2, true));
-                set(app, "tessellation", &slider(ui, "Tessellation factor", view.tessellation, View3d::TESSELLATION, None, 0, true));
+                set(app, "tessellation", &tessellation(ui, view.tessellation));
             }
         });
     }
