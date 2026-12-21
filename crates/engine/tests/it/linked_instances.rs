@@ -484,6 +484,51 @@ fn undo_in_active_and_inactive_documents_preserves_the_saved_schema() {
 }
 
 #[test]
+fn discarding_a_changed_link_and_replacing_its_dependency_refresh_transitive_advice() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.sbs");
+    let second = dir.path().join("second.sbs");
+    let middle = dir.path().join("middle.sbs");
+    let outer = dir.path().join("outer.sbs");
+    let (package, _) = source();
+    let mut setup = Session::new(package.clone());
+    execute(&mut setup, "file.save", &json!({"path":first})).unwrap();
+    for path in [&middle, &outer] {
+        let document = setup.document_id;
+        open(&mut setup, &package, path.to_str().unwrap());
+        execute(&mut setup, "graph.instance.add", &json!({"document":document, "graph":"Source"})).unwrap();
+        execute(&mut setup, "file.save", &json!({})).unwrap();
+    }
+    let old = std::fs::read_to_string(&first).unwrap().replacen(formats::sbs::output_format_version(None), "0.1.3", 1);
+    std::fs::write(&first, &old).unwrap();
+    std::fs::write(&second, &old).unwrap();
+
+    let mut session = Session::new(package);
+    file_cmds::open_file(&mut session, outer.to_str().unwrap()).unwrap();
+    let caller = session.document_id;
+    assert_eq!(session.local_link_advice.len(), 1);
+    assert!(session.local_link_advice.keys().any(|path| path.ends_with("first.sbs")));
+
+    file_cmds::open_file(&mut session, middle.to_str().unwrap()).unwrap();
+    let document = session.document_id;
+    execute(&mut session, "graph.node.add", &json!({"def":"uniform"})).unwrap();
+    let replacement = std::fs::read_to_string(&middle).unwrap().replace("first.sbs", "second.sbs");
+    std::fs::write(&middle, replacement).unwrap();
+    session.activate_document(caller).unwrap();
+    execute(&mut session, "package.close", &json!({"document":document, "discard":true})).unwrap();
+    assert_eq!(session.local_link_advice.len(), 1);
+    assert!(session.local_link_advice.keys().any(|path| path.ends_with("second.sbs")));
+
+    session.activate_document(0).unwrap();
+    execute(&mut session, "graph.node.add", &json!({"def":"uniform"})).unwrap();
+    execute(&mut session, "file.saveCopyAs", &json!({"path":second})).unwrap();
+    assert!(session.path.is_none() && session.modified);
+    session.activate_document(caller).unwrap();
+    assert!(session.local_link_advice.is_empty());
+    assert_eq!(std::fs::read_to_string(first).unwrap(), old);
+}
+
+#[test]
 fn discarding_a_link_updates_header_advice_only_for_its_callers() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source.sbs");

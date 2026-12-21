@@ -325,6 +325,25 @@ mod merge_tests {
 }
 
 #[test]
+fn failed_package_edits_restore_the_header_in_active_and_inactive_documents() {
+    let mut session = crate::sample_session();
+    let original = session.document_id;
+    session.pkg.format_version = Some("0.1.3".into());
+    for inactive in [false, true] {
+        if inactive {
+            session.open_package(Package::new("Other"), None).unwrap();
+            assert_ne!(session.document_id, original);
+        }
+        let result: crate::Result<()> = session.edit_package(original, "Failed edit", None, |pkg| {
+            pkg.format_version = None;
+            Err(crate::EngineError::Other("failed".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(session.package(original).unwrap().format_version.as_deref(), Some("0.1.3"));
+    }
+}
+
+#[test]
 fn failed_merged_edits_restore_clean_flags_and_history() {
     let mut s = crate::sample_session();
     s.edit_merged("k", "Set", |_| Ok(())).unwrap();
@@ -377,11 +396,14 @@ mod group_tests {
     fn a_failing_group_restores_everything_and_records_nothing() {
         let (mut s, a, b) = two_nodes();
         let base = s.history().len();
+        s.pkg.format_version = Some("0.1.3".into());
         let r: Result<(), EngineError> = s.group("Rewire", |s| {
             execute(s, "graph.connect", &json!({"from": a, "to": b, "toPort": "input"}))?;
+            s.pkg.format_version = None;
             Err(EngineError::Other("boom".into()))
         });
         assert!(r.is_err());
+        assert_eq!(s.pkg.format_version.as_deref(), Some("0.1.3"));
         assert_eq!(s.history().len(), base);
         assert!(s.graph().unwrap().connections.is_empty());
     }

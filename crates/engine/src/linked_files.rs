@@ -138,7 +138,8 @@ impl crate::Session {
         self.refresh_links_from(changed);
     }
 
-    pub(crate) fn discard_source_changes(&mut self, path: &str) {
+    /// A discarded document or overwritten copy can change the entire chain of links below it.
+    pub(crate) fn reload_closed_source(&mut self, path: &str) {
         let changed = BTreeSet::from([path.to_string()]);
         self.linked_sources.remove(path);
         self.pkg.dependencies.remove(path);
@@ -148,27 +149,25 @@ impl crate::Session {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // Include linked metadata as well as graph instances in inactive callers
-            let mut pending = references(&self.pkg);
-            pending.extend(self.documents.values().flat_map(|document| references(&document.pkg)));
-            let mut package = Package { dependencies: self.linked_sources.clone(), ..Default::default() };
-            let report = self.load_sources(&mut package, pending);
-            for warning in report.warnings {
-                self.warn(warning);
+            use crate::linked_packages::reachable;
+            // Only the affected source and its new dependencies need disk reads.
+            if self.open_packages().into_iter().any(|(_, package, _, _)| reachable(package, &self.linked_sources).any(|file| file == path)) {
+                let mut package = Package { dependencies: self.linked_sources.clone(), ..Default::default() };
+                let report = self.load_sources(&mut package, vec![path.to_owned()]);
+                for warning in report.warnings {
+                    self.warn(warning);
+                }
+                self.linked_sources.extend(package.dependencies);
             }
 
-            self.linked_sources.extend(package.dependencies);
-            let refresh = |package: &Package, advice: &mut BTreeMap<String, String>| {
-                advice.remove(path);
-                if let Some(message) = report.local.get(path)
-                    && crate::linked_packages::reaches(package, &changed, &self.linked_sources)
-                {
-                    advice.insert(path.to_owned(), message.clone());
-                }
+            let advice = |package: &Package| {
+                reachable(package, &self.linked_sources)
+                    .filter_map(|file| header_warning(file, self.linked_sources.get(file)?).map(|message| (file.to_owned(), message)))
+                    .collect()
             };
-            refresh(&self.pkg, &mut self.local_link_advice);
+            self.local_link_advice = advice(&self.pkg);
             for document in self.documents.values_mut() {
-                refresh(&document.pkg, &mut document.local_link_advice);
+                document.local_link_advice = advice(&document.pkg);
             }
         }
 

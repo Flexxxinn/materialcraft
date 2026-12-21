@@ -71,6 +71,9 @@ fn save_copy(session: &mut Session, parameters: &Value) -> Result<Value> {
     }
 
     let bytes = crate::file_cmds::write_package_at(session, &path)?;
+    if session.linked_sources.contains_key(&path) {
+        session.reload_closed_source(&path);
+    }
     Ok(crate::file_cmds::save_result(session, &path, bytes))
 }
 
