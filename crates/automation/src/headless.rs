@@ -208,6 +208,9 @@ impl Headless {
         let (destination, workspace_write) = match &self.fs {
             Filesystem::Workspace(workspace) => {
                 let (destination, writer, save_path) = workspace.save_destination(&path)?;
+                // Resolving the workspace root can leave a "." component. Match the caller's
+                // absolute cache key without resolving the authorized path again on the host.
+                let destination: std::path::PathBuf = destination.components().collect();
                 (destination.to_string_lossy().into_owned(), Some((writer, save_path)))
             }
             Filesystem::TrustedLocal => (path.clone(), None),
