@@ -256,6 +256,12 @@ fn export(a: &ExportArgs, out: &mut dyn Write) -> Result<(), CliError> {
 
     // Clap requires exactly one of the output directory and `--out`
     let Some(dir) = a.out.as_deref().or(a.dir.as_deref()) else { return Ok(()) };
+    if !a.output_id.is_empty() && a.profile == Some(args::Profile::Materialx) {
+        let document = dir.join("material.mtlx");
+        if document.try_exists().map_err(|source| CliError::File { path: document.clone(), source })? {
+            return Err(CliError::ExistingMaterial(document));
+        }
+    }
     p["dir"] = json!(unicode(dir)?);
     p["format"] = json!(a.format);
     p["depth"] = json!(a.depth);

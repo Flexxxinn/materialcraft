@@ -205,6 +205,44 @@ fn separate_selections_reject_colliding_map_names() {
 }
 
 #[test]
+fn named_profiles_check_the_extension_before_emitting_any_texture() {
+    let (mut s, outputs) = session();
+    for (id, name, usage) in [(outputs[0], "map?", "baseColor"), (outputs[1], "map*", "roughness")] {
+        execute(&mut s, "graph.node.param", &json!({"id": id, "param": "identifier", "value": name})).unwrap();
+        execute(&mut s, "graph.node.port_settings", &json!({"id":id, "usages":[{"name":usage,"components":"RGB"}]})).unwrap();
+    }
+    for profile in ["maps", "materialx"] {
+        let request = json!({"profile":profile, "outputs":["map?", "map*"]});
+        let mut emitted = Vec::new();
+        let result = materialcraft_engine::material_bake::export_to(&s, &request, |_| Ok(Vec::new()), &mut |file| {
+            emitted.push(file.file);
+            Ok(())
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("map_.png"), "{profile}: {error}");
+        assert!(emitted.is_empty(), "{profile}: {emitted:?}");
+    }
+
+    // An HDR output shares the stem, but never the PNG's filename
+    execute(&mut s, "graph.format", &json!({"format": "f32"})).unwrap();
+    let source = s.graph().unwrap().input_of(NodeId(outputs[1]), "input").unwrap().from;
+    execute(&mut s, "graph.node.base", &json!({"id": source, "format":"f32"})).unwrap();
+    execute(&mut s, "graph.node.param", &json!({"id": source, "param":"color", "value":[2.0, 0.5, 0.5, 1.0]})).unwrap();
+    for profile in ["maps", "materialx"] {
+        let request = json!({"profile":profile, "outputs":["map?", "map*"]});
+        let (files, _) = materialcraft_engine::material_bake::export(&s, &request, |_| Ok(Vec::new())).unwrap();
+        assert!(files.iter().any(|file| file.file.ends_with(".png")));
+        assert!(files.iter().any(|file| file.file.ends_with(".exr")));
+    }
+    for (id, expected) in [("map?", "map_.png"), ("map*", "map_.exr")] {
+        let request = json!({"profile":"maps", "outputs":[id]});
+        let (files, _) = materialcraft_engine::material_bake::export(&s, &request, |_| Ok(Vec::new())).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].file, expected);
+    }
+}
+
+#[test]
 fn export_requests_name_existing_outputs_and_color_spaces() {
     let (s, _) = session();
     let request = ExportRequest::from_params(&s, &json!({"outputs": ["first"], "colorSpaces": {"first": "Linear"}})).unwrap();

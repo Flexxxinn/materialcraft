@@ -95,12 +95,11 @@ impl ExportRequest {
                 continue;
             }
 
-            let stem = match profile {
-                // MaterialX versions each texture by its content
-                Some("materialx") => continue,
-                Some("maps") => materialcraft_formats::safe_file_name(&id),
-                _ => materialcraft_formats::output_name(&self.pattern, &graph.name, &id, materialcraft_eval::output_usage(node)),
-            };
+            // Named profiles need the cooked pixels to distinguish PNG from EXR
+            if profile.is_some() {
+                continue;
+            }
+            let stem = materialcraft_formats::output_name(&self.pattern, &graph.name, &id, materialcraft_eval::output_usage(node));
             if let Some((other, included)) = names.insert(stem.to_lowercase(), (id.clone(), selected))
                 && (selected || included)
             {

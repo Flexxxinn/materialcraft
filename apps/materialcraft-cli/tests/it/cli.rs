@@ -265,6 +265,31 @@ fn maps_profile_reports_each_selected_encoding_and_size() {
 }
 
 #[test]
+fn selected_materialx_export_preserves_an_existing_document() {
+    let dir = workdir("export-selected-materialx");
+    let source = package(&dir, "source.sbs");
+    let folder = dir.join("published");
+    let export =
+        |target: &std::path::Path| invoke(["export", source.to_str().unwrap(), target.to_str().unwrap(), "--profile", "materialx", "--output-id", "basecolor"]);
+    let first = invoke(["export", source.to_str().unwrap(), folder.to_str().unwrap(), "--profile", "materialx"]);
+    assert_eq!(first.code, 0, "{}", first.err);
+    let document = folder.join("material.mtlx");
+    let before = std::fs::read(&document).unwrap();
+    let count = std::fs::read_dir(&folder).unwrap().count();
+    let refused = export(&folder);
+    assert_ne!(refused.code, 0);
+    assert!(refused.err.contains("material.mtlx"), "{}", refused.err);
+    assert_eq!(std::fs::read(document).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), count);
+
+    let separate = export(&dir.join("inspection"));
+    assert_eq!(separate.code, 0, "{}", separate.err);
+    let report: serde_json::Value = serde_json::from_str(&separate.out).unwrap();
+    assert_eq!(report["maps"].as_array().unwrap().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn unknown_export_outputs_leave_the_destination_untouched() {
     let dir = workdir("export-unknown");
     let source = package(&dir, "source.sbs");
