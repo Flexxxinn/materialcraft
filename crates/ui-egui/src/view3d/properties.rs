@@ -8,7 +8,7 @@ use craft_behavior::value::EditEvents;
 use craft_behavior::{IconId, Value as BoundValue};
 use craft_theme::Srgba;
 use craft_ui::buttons::Button;
-use craft_ui::choice::{Checkbox, Segmented};
+use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, FieldLayout, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::display::{Divider, Icon, Picture, PictureSize, Shade, Text};
 use craft_ui::form::{Field, SliderField, SliderFieldLayout};
@@ -19,7 +19,7 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::sections::DropAction;
 use craft_ui::style::TypeRole;
 use craft_ui::text::NumberField;
-use craft_ui::value_drag::{AngleDial, AngleOrientation};
+use craft_ui::value_drag::{AngleDial, AngleOrientation, Slider};
 use egui::Ui;
 use materialcraft_engine::View3d;
 use materialcraft_engine::geom::view::{
@@ -117,13 +117,25 @@ fn slider(
         .map(move |shown| if decimals == 0 { shown.round() as f32 } else { shown as f32 })
 }
 
-/// The tessellation factors as one row of segments, with the factor `value` picked
+/// The tessellation factors as a slider over their positions in [`View3d::TESSELLATIONS`], each position a labelled
+/// mark, with the factor `value` picked. The slider steps by position, so an arrow key or a wheel notch moves to the
+/// next factor and never to a value the view would snap back.
 pub(super) fn tessellation(ui: &mut Ui, value: f32) -> EditEvents<u32> {
-    let entries: Vec<Entry<u32>> = View3d::TESSELLATIONS.iter().map(|&factor| Entry::new(factor, factor.to_string())).collect();
     let picked = View3d::nearest_tessellation(value) as u32;
+    let position = View3d::TESSELLATIONS.iter().position(|&factor| factor == picked).unwrap_or(0);
+    let last = View3d::TESSELLATIONS.len().saturating_sub(1);
     Field::new(tr("Tessellation factor"))
         .layout(FieldLayout::Above)
-        .show(ui, |ui, _| Segmented::new(tr("Tessellation factor"), Bind::given(picked), &entries).sizing(Sizing::FillWidth).show(ui).events)
+        .show(ui, |ui, _| {
+            Slider::new(Bind::given(position as f64), 0.0..=last as f64)
+                .label(tr("Tessellation factor"))
+                .step(1.0)
+                .marks_labelled(View3d::TESSELLATIONS.iter().enumerate().map(|(at, factor)| (at as f64, factor.to_string())))
+                .value_text(picked.to_string())
+                .show(ui)
+                .events
+                .map(|at| View3d::TESSELLATIONS.get(at.round().clamp(0.0, last as f64) as usize).copied().unwrap_or(1))
+        })
         .inner
         .unwrap_or_default()
 }

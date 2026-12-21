@@ -346,6 +346,16 @@ fn vertical_toolbar_controls_update_the_scene_and_open_their_panels() {
     for label in ["Height scale", "Height level", "Tessellation factor"] {
         assert!(h.query_by_role_and_label(Role::Slider, label).is_some(), "{label}");
     }
+    // Each arrow press reaches the next factor instead of a value the view snaps back.
+    h.get_by_role_and_label(Role::Slider, "Tessellation factor").focus();
+    h.run_steps(2);
+    let mut factors = vec![view(&h).tessellation];
+    for _ in 0..2 {
+        h.key_press(Key::ArrowRight);
+        h.run_steps(2);
+        factors.push(view(&h).tessellation);
+    }
+    assert!(factors.windows(2).all(|pair| pair[1] > pair[0]), "{factors:?}");
     h.key_press(Key::Escape);
     h.run_steps(2);
 
