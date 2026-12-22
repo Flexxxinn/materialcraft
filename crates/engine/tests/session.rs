@@ -548,11 +548,15 @@ fn view3d_height_depth_and_level_are_clamped_and_reset() {
     assert_eq!(s.view3d.height_level, 1.0);
 
     run(&mut s, "view.3d", json!({"heightScaleFactor": 20.0, "tessellation": 24}));
-    assert_eq!((s.view3d.height_scale_factor(), s.view3d.tessellation), (10.0, 16.0));
+    assert_eq!((s.view3d.height_scale_factor(), s.view3d.tessellation), (10.0, 8.0));
     run(&mut s, "view.3d", json!({"heightScaleFactor": -1.0, "tessellation": 0}));
     assert_eq!((s.view3d.height_scale_factor(), s.view3d.tessellation), (0.0, 1.0));
-    run(&mut s, "view.3d", json!({"tessellation": 3}));
-    assert!(View3d::TESSELLATIONS.contains(&(s.view3d.tessellation as u32)), "tessellation {} is not one of the choices", s.view3d.tessellation);
+    // The midpoint is geometric, so 1.45 is closer to 2 by ratio even though it is below 1.5
+    for (given, expected) in [(-1e300, 1.0), (1e300, 8.0), (1.45, 2.0), (3.0, 4.0)] {
+        run(&mut s, "view.3d", json!({"tessellation": given}));
+        assert_eq!(s.view3d.tessellation, expected, "tessellation {given}");
+        assert!(View3d::TESSELLATIONS.contains(&(s.view3d.tessellation as u32)));
+    }
     run(&mut s, "view.3d.reset", json!({}));
     assert_eq!((s.view3d.height_scale_factor(), s.view3d.height_level, s.view3d.tessellation), (1.0, 0.5, 1.0));
 }

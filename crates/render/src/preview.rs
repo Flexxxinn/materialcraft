@@ -301,8 +301,10 @@ impl Scene {
     }
 }
 
-/// Triangle budget of a displaced scene in the interactive 3D view (builds in about 0.2–0.3 s on two cores).
-pub const VIEW_TRIANGLES: usize = 500_000;
+/// Ceiling for relief subdivision. A denser source mesh keeps its original triangles
+pub const MAX_RELIEF_TRIANGLES: usize = 1_000_000;
+/// Triangle budget of the interactive 3D view at tessellation factor 4
+pub const VIEW_TRIANGLES: usize = MAX_RELIEF_TRIANGLES / 2;
 
 /// A built-in mesh by id; unknown ids give the rounded cube.
 pub fn builtin_mesh(id: &str) -> Mesh {

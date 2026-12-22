@@ -8,10 +8,10 @@ use std::sync::{Arc, OnceLock};
 use craft_texture::Image;
 use materialcraft_geom::bvh::BvhLayout;
 use materialcraft_geom::glam::Vec3;
-use materialcraft_geom::{Bvh, MAX_TRIANGLES, Mesh};
+use materialcraft_geom::{Bvh, Mesh};
 use rayon::prelude::*;
 
-use crate::{Displacement, RELIEF_HEIGHT_SIDE};
+use crate::{Displacement, MAX_RELIEF_TRIANGLES, RELIEF_HEIGHT_SIDE};
 
 #[cfg(test)]
 thread_local! {
@@ -181,9 +181,8 @@ impl ReliefMesh {
     }
 }
 
-/// Parts a relief splits each edge of `base` into: the most whose triangles stay within
-/// `max_triangles` (and the mesh size limit), at least 1. Each part more adds triangles, so every
-/// larger budget that allows another part gives a denser relief.
+/// Split each edge into as many parts as both the requested budget and the relief ceiling
+/// allow. A factor of one preserves the source mesh even when it already exceeds the budget
 pub(crate) fn subdivision_factor(base: &Mesh, max_triangles: usize) -> usize {
     // Only complete triangles are split
     let complete = base.indices.as_chunks::<3>().0.iter().filter(|t| t.iter().all(|&i| (i as usize) < base.positions.len())).count();
@@ -191,7 +190,7 @@ pub(crate) fn subdivision_factor(base: &Mesh, max_triangles: usize) -> usize {
         return 1;
     }
 
-    (max_triangles.min(MAX_TRIANGLES) / complete).isqrt().max(1)
+    (max_triangles.min(MAX_RELIEF_TRIANGLES) / complete).isqrt().max(1)
 }
 
 /// Move every vertex by its spot's offset
@@ -321,13 +320,15 @@ mod tests {
     }
 
     #[test]
-    fn subdivision_stops_at_the_mesh_size_limit() {
+    fn subdivision_stops_at_the_relief_limit() {
         let base = builtin_mesh("cube");
 
         let factor = subdivision_factor(&base, usize::MAX);
 
         let triangles = |factor: usize| base.triangle_count() * factor * factor;
-        assert!(triangles(factor) <= MAX_TRIANGLES && triangles(factor + 1) > MAX_TRIANGLES);
+        assert!(triangles(factor) <= materialcraft_geom::MAX_TRIANGLES);
+        assert!(triangles(factor) <= MAX_RELIEF_TRIANGLES && triangles(factor + 1) > MAX_RELIEF_TRIANGLES);
+        assert_eq!(subdivision_factor(&base, base.triangle_count() - 1), 1);
     }
 
     /// Each tessellation choice splits every built-in mesh into more triangles than the choice

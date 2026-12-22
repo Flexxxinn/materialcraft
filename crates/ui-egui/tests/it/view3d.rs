@@ -350,13 +350,14 @@ fn vertical_toolbar_controls_update_the_scene_and_open_their_panels() {
     h.get_by_role_and_label(Role::Slider, "Tessellation factor").focus();
     h.run_steps(2);
     let mut factors = vec![view(&h).tessellation];
-    for _ in 0..2 {
+    for _ in 1..View3d::TESSELLATIONS.len() {
         h.key_press(Key::ArrowRight);
         h.run_steps(2);
         factors.push(view(&h).tessellation);
     }
     let next = |pair: &[f32]| View3d::TESSELLATIONS.windows(2).any(|step| pair == [step[0] as f32, step[1] as f32]);
     assert!(factors.windows(2).all(next), "{factors:?}");
+    assert_eq!(factors, View3d::TESSELLATIONS.map(|factor| factor as f32), "each key press advances exactly one stop");
     h.key_press(Key::Escape);
     h.run_steps(2);
 

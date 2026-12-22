@@ -168,7 +168,8 @@ impl View3d {
     pub const CLIP: std::ops::RangeInclusive<f32> = 0.001..=1_000_000.0;
     pub const MIN_RENDER_SIDE: u32 = 8;
     /// The tessellation factors the view offers, coarse to fine
-    pub const TESSELLATIONS: [u32; 5] = [1, 2, 4, 8, 16];
+    pub const TESSELLATIONS: [u32; 4] = [1, 2, 4, 8];
+    pub const TESSELLATION: std::ops::RangeInclusive<f32> = Self::TESSELLATIONS[0] as f32..=Self::TESSELLATIONS[Self::TESSELLATIONS.len() - 1] as f32;
     pub const MAX_SAMPLES: u32 = 16;
     /// Most shadow rays toward one light per shaded point
     pub const MAX_SHADOW_SAMPLES: u32 = 16;
@@ -199,7 +200,7 @@ impl View3d {
 
     /// The tessellation factor nearest `value` by ratio (3 gives 4, 1.4 gives 1); 1 for a non-finite value
     pub fn nearest_tessellation(value: f32) -> f32 {
-        let (coarsest, finest) = (View3d::TESSELLATIONS[0] as f32, View3d::TESSELLATIONS[View3d::TESSELLATIONS.len() - 1] as f32);
+        let (coarsest, finest) = Self::TESSELLATION.into_inner();
         if !value.is_finite() {
             return coarsest;
         }
