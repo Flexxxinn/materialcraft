@@ -35,6 +35,23 @@ pub(crate) struct StagedWrite<'a> {
 }
 
 impl StagedWrite<'_> {
+    pub(crate) fn check_new(&self) -> Result<(), AutomationError> {
+        match self.root.symlink_metadata(&self.target) {
+            Ok(_) => Err(AutomationError::Io(format!("{} already exists", self.name))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(file_error("check", &self.name, error)),
+        }
+    }
+
+    /// Link a complete staged file into a vacant name. Drop removes only the staging link.
+    pub(crate) fn publish_new(self) -> Result<(), AutomationError> {
+        self.workspace.check_guard(self.root, &self.target, &self.name)?;
+        if let Some(tmp) = &self.temporary {
+            self.root.hard_link(tmp, self.root, &self.target).map_err(|error| file_error("write", &self.name, error))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn publish(mut self) -> Result<(), AutomationError> {
         self.workspace.check_guard(self.root, &self.target, &self.name)?;
         if let Some(tmp) = &self.temporary {
@@ -408,6 +425,19 @@ mod tests {
 
         assert!(collision.to_string().contains("collision"));
         assert_eq!(std::fs::read(inside.join("asset.bin")).unwrap().last(), Some(&17));
+    }
+
+    #[test]
+    fn a_material_document_created_after_staging_survives_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let (inside, _, workspace) = roots(directory.path());
+        let staged = workspace.stage("material.mtlx", b"selection").unwrap();
+        staged.check_new().unwrap();
+        let document = inside.join("material.mtlx");
+        std::fs::write(&document, b"full material").unwrap();
+        assert!(staged.publish_new().is_err());
+        assert_eq!(std::fs::read(&document).unwrap(), b"full material");
+        assert_eq!(std::fs::read_dir(inside).unwrap().count(), 1);
     }
 
     #[test]

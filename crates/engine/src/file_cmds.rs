@@ -599,12 +599,21 @@ fn export(s: &mut Session, p: &J) -> Result<J> {
                 format!("duplicate export filename `{}`: use unique output identifiers or a different filename pattern", file.file),
             ));
         }
-        staged.push((path.display().to_string(), materialcraft_formats::StagedFile::write(&path, &file.bytes)?));
+        let selected = crate::material_bake::selected_materialx_document(p, &file.file);
+        let output = materialcraft_formats::StagedFile::write(&path, &file.bytes)?;
+        if selected {
+            output.check_new()?;
+        }
+        staged.push((path.display().to_string(), output, selected));
         Ok(())
     })?;
     let mut written = Vec::new();
-    for (name, file) in staged {
-        file.publish(replace)?;
+    for (name, file, selected) in staged {
+        if selected {
+            file.publish_new().map_err(|error| bad("file.export", format!("{error}. Textures already published by this export: {}", json!(written))))?;
+        } else {
+            file.publish(replace)?;
+        }
         written.push(name);
     }
     s.log(format!("Exported {} files to {dir}", written.len()));

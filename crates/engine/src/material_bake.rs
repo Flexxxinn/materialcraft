@@ -101,6 +101,11 @@ pub fn export(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>) -> Res
     Ok((files, report))
 }
 
+/// A document describing an explicit subset must never replace the complete material.
+pub fn selected_materialx_document(params: &J, filename: &str) -> bool {
+    filename == "material.mtlx" && params["profile"] == "materialx" && params["outputs"].is_array()
+}
+
 /// Encode one complete output at a time. File destinations stage the outputs until the report succeeds.
 pub fn export_to(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>, emit: &mut dyn FnMut(Exported) -> Result<()>) -> Result<J> {
     let option = |key| p.get(key).filter(|value| !value.is_null());

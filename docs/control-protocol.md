@@ -703,7 +703,7 @@ Every selected output must be connected and produce an image. Plain export and `
 
 Use a fresh directory when changing graphs, patterns, inputs, parameters, size or encoding settings. The CLI checks names within the current export and can replace files from earlier runs. For example, changing an input can switch a map from EXR to PNG and overwrite a different map that previously used that PNG name.
 
-For a MaterialX inspection, use `--output-id` with a separate directory. The CLI refuses to replace an existing `material.mtlx` with a selection because the new document would only bind the selected textures. Omit `--output-id` to re-export the complete material.
+For a MaterialX inspection, use `--output-id` with a separate directory. The CLI, `file.export` and workspace exports refuse to replace an existing `material.mtlx` with a selection because the new document would only bind the selected textures. Omit `--output-id` to re-export the complete material.
 
 The CLI checks again after cooking, before publishing any selected textures. If a competing writer wins after that check or the filesystem cannot publish the new document without replacement, the error lists the textures already written. A concurrent export can reference those same files. Check the published document before removing any of them.
 

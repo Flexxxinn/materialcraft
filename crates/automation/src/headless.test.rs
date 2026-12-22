@@ -4,6 +4,45 @@ mod end_merge_tests {
     use serde_json::json;
 
     #[test]
+    fn selected_materialx_exports_protect_the_full_document_in_both_command_routes() {
+        for confined in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("maps");
+            let mut session = materialcraft_engine::new_session();
+            session.pkg.graphs[0] = materialcraft_engine::samples::template("pbr", "Oak", 4).unwrap();
+            let workspace = crate::AuthorizedWorkspace::new(None, Some(root.path())).unwrap();
+            let mut headless = Headless::confined(session, workspace);
+            let mut params = json!({"dir":if confined { "maps" } else { folder.to_str().unwrap() }, "profile":"materialx"});
+            let mut run = |p: &_| {
+                if confined {
+                    headless.export(p).map_err(|error| error.to_string())
+                } else {
+                    materialcraft_engine::execute(&mut headless.session, "file.export", p).map_err(|error| error.to_string())
+                }
+            };
+            run(&params).unwrap();
+            let document = folder.join("material.mtlx");
+            let full = std::fs::read(&document).unwrap();
+            params["outputs"] = json!(["basecolor"]);
+            params["size"] = json!(32);
+            let count = || std::fs::read_dir(&folder).unwrap().count();
+            let before = count();
+            let error = run(&params).unwrap_err();
+            assert!(error.contains("material.mtlx"), "{error}");
+            assert_eq!(std::fs::read(&document).unwrap(), full);
+            assert_eq!(count(), before, "refused selection left new textures or staging files");
+
+            std::fs::remove_file(&document).unwrap();
+            run(&params).unwrap();
+            assert_ne!(std::fs::read(&document).unwrap(), full);
+            params["outputs"] = serde_json::Value::Null;
+            params["size"] = serde_json::Value::Null;
+            run(&params).unwrap();
+            assert_eq!(std::fs::read(&document).unwrap(), full);
+        }
+    }
+
+    #[test]
     fn selected_materialx_publish_does_not_replace_a_document_after_cli_preflight() {
         let dir = tempfile::tempdir().unwrap();
         let mut session = materialcraft_engine::new_session();

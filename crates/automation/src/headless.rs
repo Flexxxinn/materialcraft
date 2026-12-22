@@ -282,6 +282,7 @@ impl Headless {
             if staged.is_empty() {
                 self.create_dir_all(dir)?;
             }
+            let selected = materialcraft_engine::material_bake::selected_materialx_document(p, &file.file);
             let path = if dir == "." { file.file } else { format!("{}/{}", dir.trim_end_matches('/'), file.file) };
             let output = match &self.fs {
                 Filesystem::Denied => return Err(bad("file access is not granted: start the server with --write-root <dir>")),
@@ -290,7 +291,13 @@ impl Headless {
                 ),
                 Filesystem::Workspace(workspace) => Staged::Workspace(workspace.stage(&path, &file.bytes)?),
             };
-            staged.push((path, output));
+            if selected {
+                match &output {
+                    Staged::Local(file) => file.check_new().map_err(materialcraft_engine::EngineError::from)?,
+                    Staged::Workspace(file) => file.check_new()?,
+                }
+            }
+            staged.push((path, output, selected));
             Ok(())
         };
         // Stop the encoder immediately while preserving the caller's original filesystem error.
@@ -311,20 +318,14 @@ impl Headless {
             return Err(error);
         }
         let mut report = report?;
-        let selected_material = self.trusted() && p["profile"] == "materialx" && p["outputs"].is_array();
-        if selected_material {
-            // A competing export may have finished during the cook. Drop the staged batch before exposing any texture.
-            let document = Path::new(dir).join("material.mtlx");
-            match std::fs::symlink_metadata(&document) {
-                Ok(_) => return Err(AutomationError::Io(format!("{} already exists", document.display()))),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(AutomationError::Io(format!("{}: {error}", document.display()))),
-            }
-        }
         let mut written = Vec::new();
-        for (path, output) in staged {
+        for (path, output, selected) in staged {
             match output {
-                Staged::Local(file) if selected_material && Path::new(&path).ends_with("material.mtlx") => {
+                Staged::Workspace(file) if selected => {
+                    file.publish_new()
+                        .map_err(|error| AutomationError::Io(format!("{error}. Textures already published by this export: {}", json!(written))))?;
+                }
+                Staged::Local(file) if selected => {
                     publish_selected_document(file, &written)?;
                 }
                 Staged::Local(file) => file.publish(true).map_err(|e| AutomationError::Io(e.to_string()))?,
