@@ -187,7 +187,7 @@ fn a_bake_reuses_an_unchanged_preview_instance() {
     let mut session = Session::new(package);
     session.cook();
 
-    let bake = crate::MaterialOptions::default().cook_outputs(&session, 0, None).unwrap();
+    let bake = crate::MaterialOptions::default().cook_outputs(&session, &crate::ExportRequest::new(0)).unwrap();
 
     assert!(bake.nodes[&instance].cached);
     assert_eq!(bake.image(output, 0).unwrap().data(), session.cook_full(0).image(output, 0).unwrap().data());
@@ -208,7 +208,7 @@ fn a_bake_acquires_stamp_inputs_afresh_after_an_editor_precision_change() {
     let oracle = session.cook_full(0);
     let fresh = oracle.image(output, 0).unwrap().data();
 
-    let bake = crate::MaterialOptions::default().cook_outputs(&session, 0, None).unwrap();
+    let bake = crate::MaterialOptions::default().cook_outputs(&session, &crate::ExportRequest::new(0)).unwrap();
 
     assert_ne!(session.cooked.image(output, 0).unwrap().data(), fresh);
     assert_eq!(bake.image(output, 0).unwrap().data(), fresh);

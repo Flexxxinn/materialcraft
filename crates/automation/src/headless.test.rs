@@ -4,6 +4,37 @@ mod end_merge_tests {
     use serde_json::json;
 
     #[test]
+    fn selected_materialx_publish_does_not_replace_a_document_after_cli_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = materialcraft_engine::new_session();
+        session.pkg.graphs[0] = materialcraft_engine::samples::template("pbr", "Oak", 4).unwrap();
+        let mut headless = Headless::new(session, Filesystem::TrustedLocal);
+        let mut params = json!({"dir":dir.path(), "profile":"materialx", "outputs":["basecolor"]});
+        let document = dir.path().join("material.mtlx");
+        let prior = b"complete document published by another export";
+        std::fs::write(&document, prior).unwrap();
+
+        // Call the publisher directly, bypassing the CLI's early existence check
+        let error = headless.export(&params).unwrap_err();
+        assert!(error.to_string().contains("material.mtlx"), "{error}");
+        assert_eq!(std::fs::read(&document).unwrap(), prior);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "a known conflict must not publish textures");
+
+        // A document can also appear after the batch check. Its textures can have the same hashed names.
+        let texture = dir.path().join("basecolor-shared.png");
+        std::fs::write(&texture, b"shared").unwrap();
+        let staged = materialcraft_engine::formats::StagedFile::write(&document, b"selection").unwrap();
+        let error = crate::headless::publish_selected_document(staged, &[texture.display().to_string()]).unwrap_err();
+        assert!(error.to_string().contains("basecolor-shared.png"), "{error}");
+        assert_eq!(std::fs::read(&texture).unwrap(), b"shared");
+        assert_eq!(std::fs::read(&document).unwrap(), prior);
+
+        params["outputs"] = serde_json::Value::Null;
+        headless.export(&params).unwrap();
+        assert!(std::fs::read_to_string(document).unwrap().contains("<open_pbr_surface"));
+    }
+
+    #[test]
     fn headless_png_renders_the_material_assigned_to_a_mesh_group() {
         let session = materialcraft_engine::new_session();
         let mut headless = Headless::new(session, Filesystem::Denied);

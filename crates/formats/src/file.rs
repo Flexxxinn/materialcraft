@@ -74,6 +74,11 @@ impl StagedFile {
         })
     }
 
+    /// Expose only a complete new file. Fail if the filesystem would require copying into the final name.
+    pub fn publish_new(self) -> Result<()> {
+        self.temporary.persist_noclobber(&self.destination).map_err(|e| FormatError::Io(format!("{}: {}", self.destination.display(), e.error)))
+    }
+
     pub fn publish(self, replace: bool) -> Result<()> {
         #[cfg(unix)]
         if replace {

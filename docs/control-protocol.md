@@ -677,6 +677,22 @@ TextureCraft requests `--profile maps` at its texture set's resolution and suppl
 
 The CLI's `--graph-path` selects a literal SBS path, including a numeric name, while `--graph` retains numeric-index shorthand.
 
+To check a single map, look up its output identifier with `materialcraft-cli info Oak.mcmat`. For example, if the identifier is `basecolor`, export its linear values with the longer side set to 512 pixels:
+
+```sh
+materialcraft-cli export Oak.mcmat build/check --output-id basecolor --color-space basecolor=linear --size 512
+```
+
+Repeat `--output-id` to cook the selected maps and their dependencies. Without it, export includes all connected outputs. Use `--color-space ID=SPACE` once per output to override the encoding without changing the selection. Choose `srgb` to apply the sRGB curve, `linear` for linear color or `raw` for data. Other outputs keep their usage defaults. Named profiles still require linear values for EXR and the MaterialX profile requires linear data for scalar and normal inputs.
+
+Every selected output must be connected and produce an image. Plain export and `--profile maps` also evaluate connected outputs that share a selected filename stem after sanitization. Only outputs that produce an image reserve a filename. The check ignores case and includes the extension, so `maps` can write a PNG and an EXR with the same stem. Only selected files are written.
+
+Use a fresh directory when changing graphs, patterns, inputs, parameters, size or encoding settings. The CLI checks names within the current export and can replace files from earlier runs. For example, changing an input can switch a map from EXR to PNG and overwrite a different map that previously used that PNG name.
+
+For a MaterialX inspection, use `--output-id` with a separate directory. The CLI refuses to replace an existing `material.mtlx` with a selection because the new document would only bind the selected textures. Omit `--output-id` to re-export the complete material.
+
+The CLI checks again after cooking, before publishing any selected textures. If a competing writer wins after that check or the filesystem cannot publish the new document without replacement, the error lists the textures already written. A concurrent export can reference those same files. Check the published document before removing any of them.
+
 The `materialx` profile writes `material.mtlx` with relative texture paths and an OpenPBR surface. Color textures default to sRGB PNG, data textures to linear 16-bit PNG, and out-of-range values to floating-point EXR. Both bake profiles write tangent-space Y+ normals. A directly connected Normal node supplies its evaluated convention, including through routing dots. Other normal sources default to Y+. Use `--normal-format directx` for a Y− source or `--normal-format opengl` for Y+. OpenPBR scalar and normal inputs require linear data. Height becomes signed EXR displacement in scene units using `(height - 0.5) × displacementScale`. The CLI accepts `--displacement-scale`. MaterialX texture filenames include a hash of the output name and bytes. Re-export writes the document last and keeps earlier texture versions, so a failed export leaves the previous material usable. Outputs without an OpenPBR connection are written alongside the document and listed in `unmapped`.
 
 The named profiles choose their own file names and formats. Use `--format` and `--pattern` with plain image export. Omitting `depth` from a plain PNG export writes resolved U8 outputs at 8 bits and higher-precision outputs at 16 bits. An explicit depth applies to all selected outputs within the chosen format's limits. `--normal-format` applies to both named profiles, and `--displacement-scale` applies to MaterialX. Profile EXR files are linear. Leave the color space automatic, or choose linear or raw explicitly.
