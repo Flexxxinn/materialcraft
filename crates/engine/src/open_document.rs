@@ -16,7 +16,6 @@ pub struct OpenDocument {
     view3d: View3d,
     material_preview: MaterialPreview,
     load_warnings: Vec<String>,
-    pub(crate) local_link_advice: std::collections::BTreeMap<String, String>,
     clipboard: Option<Clip>,
     embedded_clipboard: Option<EmbeddedClipboard>,
     pub(crate) history: crate::document_history::DocumentHistory,
@@ -113,7 +112,6 @@ impl OpenDocument {
             view2d: View2d::default(),
             view3d,
             load_warnings: Vec::new(),
-            local_link_advice: Default::default(),
             clipboard: None,
             embedded_clipboard: None,
             history: Default::default(),
@@ -141,7 +139,6 @@ impl OpenDocument {
             view3d,
             material_preview,
             load_warnings,
-            local_link_advice,
             clipboard,
             embedded_clipboard,
             history

@@ -101,19 +101,6 @@ fn about(app: &mut MaterialCraftApp, ui: &mut Ui) {
     app.ui.windows.about = open;
 }
 
-/// Whole-window captures can include the Console. Keep paths and versions out of shared frames
-fn append_link_advice(lines: &mut Vec<(EventLevel, String)>, session: &materialcraft_engine::Session, shared: bool) {
-    if session.local_link_advice.is_empty() {
-        return;
-    }
-    if shared {
-        let message = tr("Check linked SBS files with materialcraft-cli info outside the shared window.");
-        lines.push((EventLevel::Warning, format!("{}{message}", materialcraft_engine::WARNING_PREFIX)));
-    } else {
-        lines.extend(session.local_link_advice.values().map(|line| (EventLevel::Warning, format!("{}{line}", materialcraft_engine::WARNING_PREFIX))));
-    }
-}
-
 /// The Console panel: the session's log, oldest first, warnings in the warning tone, then each node failure in the
 /// danger tone and one line for the placeholder nodes
 pub fn console(app: &mut MaterialCraftApp, ui: &mut Ui) {
@@ -123,10 +110,6 @@ pub fn console(app: &mut MaterialCraftApp, ui: &mut Ui) {
         .iter()
         .map(|line| (if line.starts_with(materialcraft_engine::WARNING_PREFIX) { EventLevel::Warning } else { EventLevel::Info }, line.clone()))
         .collect();
-    let shared = app.control.is_some();
-    #[cfg(not(target_arch = "wasm32"))]
-    let shared = shared || app.agents.as_ref().is_some_and(|agents| agents.status().port.is_some() || agents.allowed());
-    append_link_advice(&mut lines, &app.session, shared);
     // Placeholders for missing SBS nodes are already listed in the warnings, so they get one line
     let (failed, placeholders) = app.session.cook_failures();
     lines.extend(failed.into_iter().map(|(id, error)| (EventLevel::Error, format!("node {}: {error}", id.0))));
@@ -245,15 +228,10 @@ pub(crate) fn import_resource_into(app: &mut MaterialCraftApp, vector: bool, fol
 
 /// After a package opened with warnings (an SBS file using nodes MaterialCraft lacks, say), bring the Console forward
 pub fn after_open(app: &mut MaterialCraftApp) {
-    let warning_count = app.session.load_warnings.len() + app.session.local_link_advice.len();
+    let warning_count = app.session.load_warnings.len();
     if warning_count > 0 {
         app.ui.dock.focus(crate::docking::Panel::Console);
-        let message = format!("{} {warning_count} {}", tr("Opened with"), tr("warnings: see the Console"));
-        if app.session.local_link_advice.is_empty() {
-            app.toast(message, false);
-        } else {
-            app.toast_only(message, false);
-        }
+        app.toast(format!("{} {warning_count} {}", tr("Opened with"), tr("warnings: see the Console")), false);
     }
 }
 

@@ -171,7 +171,6 @@ pub(crate) fn reset_package(session: &mut Session, package: Package, path: Optio
     session.modified = false;
     session.dirty = true;
     session.load_warnings.clear();
-    session.local_link_advice.clear();
 }
 
 fn has_extension(path: &str, ext: &str) -> bool {
@@ -197,7 +196,7 @@ pub fn open_bytes_linked(session: &mut Session, bytes: &[u8], name: Option<Strin
 /// Resolve every external graph and its assets through the caller's read capability.
 pub fn open_bytes_scoped(session: &mut Session, bytes: &[u8], path: &str, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<()> {
     let assets = |reference: &str| read(&crate::document_path::resolve(path, reference));
-    open_resolved(session, bytes, Some(path.into()), &assets, |_, pkg| crate::linked_files::load_scoped(pkg, read))
+    open_resolved(session, bytes, Some(path.into()), &assets, |_, pkg, owner| crate::linked_files::load_scoped(pkg, owner, read))
 }
 
 fn open_resolved(
@@ -205,7 +204,7 @@ fn open_resolved(
     bytes: &[u8],
     name: Option<String>,
     linked: &dyn Fn(&str) -> Option<Vec<u8>>,
-    load: impl FnOnce(&mut Session, &mut Package) -> crate::linked_files::LinkWarnings,
+    load: impl FnOnce(&mut Session, &mut Package, Option<&str>) -> Vec<String>,
 ) -> Result<()> {
     // Headless opens bypass command dispatch, so publish the tab after choosing the entry graph
     let opened = open_package_bytes(session, bytes, name, linked, load);
@@ -218,7 +217,7 @@ fn open_package_bytes(
     bytes: &[u8],
     name: Option<String>,
     linked: &dyn Fn(&str) -> Option<Vec<u8>>,
-    load: impl FnOnce(&mut Session, &mut Package) -> crate::linked_files::LinkWarnings,
+    load: impl FnOnce(&mut Session, &mut Package, Option<&str>) -> Vec<String>,
 ) -> Result<()> {
     let name = name.map(|path| crate::document_path::normalize(&path));
     if let Some(name) = &name
@@ -236,15 +235,11 @@ fn open_package_bytes(
     }
 
     let mut read = read_package_bytes(bytes, name.as_deref().unwrap_or(""), linked)?;
-    for (path, source) in &session.pkg.dependencies {
-        read.pkg.dependencies.entry(path.clone()).or_insert_with(|| source.clone());
-    }
-
-    let link_warnings = load(session, &mut read.pkg);
+    session.seed_file_links(&mut read.pkg, name.as_deref());
+    let link_warnings = load(session, &mut read.pkg, name.as_deref());
     let (path, recovery_origin) = if read.warnings.is_empty() { (name, None) } else { (None, name) };
-    read.warnings.extend(link_warnings.warnings);
+    read.warnings.extend(link_warnings);
     session.open_package(read.pkg, path)?;
-    session.local_link_advice = link_warnings.local;
     session.recovery_origin = recovery_origin;
     for warning in &read.warnings {
         session.warn(warning.clone());
@@ -259,7 +254,7 @@ pub(crate) fn read_package_bytes(bytes: &[u8], name: &str, linked: &dyn Fn(&str)
         return Ok(materialcraft_formats::project::read(bytes, name)?);
     }
 
-    let mut read = materialcraft_formats::sbs::read_sbs(bytes, name, linked)?;
+    let mut read = crate::linked_resource::read_with_recovery(bytes, name, linked)?;
     if !name.is_empty() {
         crate::linked_files::normalize_references(&mut read.pkg, name);
     }

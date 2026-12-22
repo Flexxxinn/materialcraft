@@ -411,9 +411,18 @@ optional targets.
 Main graphs with outputs can be instanced in other main graphs. Cross-file sources must be saved
 first; the target stores a file reference and connector metadata, not a copy of the source nodes.
 Unsaved source edits update open instances and mark dependent packages modified, including
-transitive dependencies. Each package keeps its own undo history. Native reopening resolves saved
-file references even when the sources are not open in Explorer. Missing source files retain their
-cached connectors and wires and report a cook error.
+transitive dependencies. Each package keeps its own undo history.
+
+Reopening checks the saved link first. If the source is missing, MaterialCraft tries its
+filename beside the referring file, including a conversion between
+`.sbs` and `.mcraft`. A missing bundled file can match a unique filename inside its archive.
+A graph moved to another folder can reconnect by its unique identifier. A successful save
+records the recovered paths.
+
+A missing reference leaves the project open. Check `warnings` in the `file.open` result
+or `package.warnings` in `session.inspect`. Unresolved graph instances stay disconnected
+from their source, retain cached connectors and wires, and report a cook error. A save
+that would need to bundle missing content still reports the missing dependency.
 
 Function Graphs with designated outputs can be instanced in Function canvases, including Pixel
 Processor, Value Processor and parameter functions. Pass `function` for embedded canvases; the

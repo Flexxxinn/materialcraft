@@ -316,22 +316,27 @@ with a three-part numeric app release in `formatVersion` writes that schema revi
 Other imported format headers carry through subsequent saves. `updaterVersion` records the
 workspace release that wrote the file.
 
-When opening a caller, MaterialCraft reports numeric three-part app releases in the
-`formatVersion` of linked external SBS files. This checks the shape of the header
-without comparing release dates or versions. The advice appears in the local
-Console and in `package.warnings` from `materialcraft-cli info`. Shared session
-inspection omits it. When the window is shared with agents or started with
-`--control`, the Console directs users to the local CLI without displaying linked
-paths or header versions in captures. The check uses packages already resolved for
-this load, including cached sources. It skips library aliases and archive members.
-Saving the caller leaves external files unchanged.
+A release number in a linked SBS header opens quietly. Saving the source itself
+corrects the header. A MaterialCraft archive save also writes the corrected headers
+of its bundled copies. Opening or saving a caller leaves external files untouched.
 
-To migrate a project you control, back it up with its linked files and resources.
-Open each reported file separately, check for missing resources or import warnings,
-then save it at its existing path if writable. For protected files, including app
-assets, save a writable copy and relink the caller to it. Stop if an import or save fails. Reopen the
-caller in a fresh session to check the on-disk links and compare the material.
-See the [linked package checks](parity-fixes.md#saving-older-linked-packages-at-their-existing-paths).
+The loader tries the saved path first. For a missing external package it tries
+the same filename beside the referring file, then the same stem with the other
+project extension (`.sbs` or `.mcraft`). Package reads use the caller's access rules
+and shared dependency read budget. A library link keeps its `.sbs` spelling when
+the underlying file is a `.mcraft` archive. A relative asset can also be found
+beside its owner. Inside a `.mcraft` archive, a missing member can match a unique filename
+elsewhere in that archive. A member reference never falls back to a disk file.
+Reloading replaces the archive's private members so a cached copy cannot hide a
+broken link.
+
+A substitute package must provide every referenced graph with the right kind.
+An exact graph path wins. A graph that moved to another folder can be found by
+its unique identifier. A successful repair stays in memory until the referring
+package is saved. Missing, unreadable or ambiguous links leave the affected
+instances disconnected and report a warning on open. Cached connectors and
+wires remain available for repair. Opening a partial project does not relax
+the checks on the root document, archive entries or saving missing content.
 
 Every user-visible action is a `CommandSpec` (`engine/src/*_cmds.rs`): id, label, menu, shortcut,
 params doc, `enabled`, `run`. The UI calls them through `MaterialCraftApp::run`; the CLI, the JSON

@@ -1,7 +1,12 @@
+mod dependency_reader;
+mod recovery;
+
 use crate::document_path;
 use materialcraft_core::Package;
+use materialcraft_formats::sbs::SbsRead;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io,
     sync::Arc,
 };
 
@@ -23,32 +28,26 @@ pub(crate) fn normalize_references(package: &mut Package, path: &str) {
     }
 }
 
-/// Keep path-bearing header advice out of the shared inspection and log
-#[derive(Debug, Default)]
-pub(crate) struct LinkWarnings {
-    pub warnings: Vec<String>,
-    pub local: BTreeMap<String, String>,
-}
-
-impl LinkWarnings {
-    fn check_header(&mut self, path: &str, source: &Package) {
-        if let Some(message) = header_warning(path, source) {
-            self.local.insert(path.to_owned(), message);
-        }
-    }
-}
-
 impl crate::Session {
-    pub(crate) fn load_file_links(&mut self, package: &mut Package) -> LinkWarnings {
+    /// An archive replaces its own private namespace, even if some members have disappeared.
+    pub(crate) fn seed_file_links(&mut self, package: &mut Package, owner: Option<&str>) {
+        let prefix = owner.map(materialcraft_formats::project::dependency_prefix);
+        let previous_member = |path: &str| prefix.as_ref().is_some_and(|prefix| path.starts_with(prefix));
+        self.linked_sources.retain(|path, _| !previous_member(path) || package.dependencies.contains_key(path));
         for (path, source) in &self.pkg.dependencies {
-            package.dependencies.entry(path.clone()).or_insert_with(|| source.clone());
+            if !previous_member(path) {
+                package.dependencies.entry(path.clone()).or_insert_with(|| source.clone());
+            }
         }
-        let pending = references(package);
-        self.load_sources(package, pending)
     }
 
-    fn load_sources(&mut self, package: &mut Package, pending: Vec<String>) -> LinkWarnings {
-        read_references(package, pending, |uri, source| {
+    pub(crate) fn load_file_links(&mut self, package: &mut Package, owner: Option<&str>) -> Vec<String> {
+        let pending = references(package);
+        self.load_sources(package, owner, pending)
+    }
+
+    fn load_sources(&mut self, package: &mut Package, owner: Option<&str>, pending: Vec<String>) -> Vec<String> {
+        resolve_with_catalog(package, owner, pending, &load_file, |uri, source| {
             // Track loaded catalog sources without claiming caller-provided snapshots
             self.library_sources.insert(uri.to_owned(), Arc::clone(source));
         })
@@ -62,8 +61,10 @@ impl crate::Session {
     }
 
     fn update_saved_header(&mut self, path: &str) {
-        if let Some((_, schema)) = release_header(path, &self.pkg) {
-            self.pkg.format_version = Some(schema.to_owned());
+        if let Some(version) = self.pkg.format_version.as_deref()
+            && path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(materialcraft_formats::sbs::SBS_EXT))
+        {
+            self.pkg.format_version = Some(materialcraft_formats::sbs::output_format_version(Some(version)).to_owned());
         }
     }
 
@@ -92,23 +93,6 @@ impl crate::Session {
             // The source may itself depend on the copy. Invalidate its cook without changing its saved state.
             self.modified = modified;
             self.library_installed();
-        }
-        self.refresh_link_advice(path);
-    }
-
-    fn refresh_link_advice(&mut self, path: &str) {
-        use crate::linked_packages::reachable;
-        let refresh = |package: &Package, advice: &mut BTreeMap<String, String>| {
-            advice.remove(path);
-            if reachable(package, &self.linked_sources).any(|file| file == path) {
-                *advice = reachable(package, &self.linked_sources)
-                    .filter_map(|file| header_warning(file, self.linked_sources.get(file)?).map(|message| (file.to_owned(), message)))
-                    .collect();
-            }
-        };
-        refresh(&self.pkg, &mut self.local_link_advice);
-        for document in self.documents.values_mut() {
-            refresh(&document.pkg, &mut document.local_link_advice);
         }
     }
 
@@ -149,7 +133,7 @@ impl crate::Session {
                 }
 
                 // Keep relative links anchored to the alias's own directory
-                for warning in self.load_sources(&mut registry, aliases.clone()).warnings {
+                for warning in self.load_sources(&mut registry, None, aliases.clone()) {
                     self.warn(warning);
                 }
 
@@ -171,7 +155,6 @@ impl crate::Session {
         }
 
         self.refresh_links_from(changed);
-        self.refresh_link_advice(path);
     }
 
     /// A discarded document can change the entire chain of links below it.
@@ -189,8 +172,7 @@ impl crate::Session {
             // Only the affected source and its new dependencies need disk reads.
             if self.open_packages().into_iter().any(|(_, package, _, _)| reachable(package, &self.linked_sources).any(|file| file == path)) {
                 let mut package = Package { dependencies: self.linked_sources.clone(), ..Default::default() };
-                let report = self.load_sources(&mut package, vec![path.to_owned()]);
-                for warning in report.warnings {
+                for warning in self.load_sources(&mut package, None, vec![path.to_owned()]) {
                     self.warn(warning);
                 }
                 self.linked_sources.extend(package.dependencies);
@@ -198,7 +180,6 @@ impl crate::Session {
         }
 
         self.refresh_links_from(changed);
-        self.refresh_link_advice(path);
         self.library_installed();
     }
 }
@@ -218,118 +199,152 @@ fn references(package: &Package) -> Vec<String> {
 /// Seed the registry with already parsed library packages before traversing dependencies. The
 /// registry stays flat so shared dependencies are parsed once and cannot form Arc ownership cycles.
 pub(crate) fn load_references(package: &mut Package, pending: Vec<String>) -> Vec<String> {
-    resolve(package, pending, &load_file).warnings
+    resolve(package, pending, &load_file)
 }
 
-pub(crate) fn load_scoped(package: &mut Package, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> LinkWarnings {
-    resolve(package, references(package), &|path| {
-        if path.starts_with("sbs://") {
-            return load_file(path);
-        }
+pub(crate) fn load_scoped(package: &mut Package, owner: Option<&str>, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
+    resolve_with_catalog(
+        package,
+        owner,
+        references(package),
+        &|path| {
+            if path.starts_with("sbs://") {
+                return load_file(path);
+            }
 
-        let bytes = read(path).ok_or_else(|| format!("missing or inaccessible dependency `{path}`"))?;
-        let assets = |reference: &str| read(&document_path::resolve(path, reference));
-        crate::file_cmds::read_package_bytes(&bytes, path, &assets).map_err(|error| error.to_string())
-    })
+            let bytes = read(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing or inaccessible dependency `{path}`")))?;
+            let assets = |reference: &str| read(&document_path::resolve(path, reference));
+            crate::file_cmds::read_package_bytes(&bytes, path, &assets).map_err(io::Error::other)
+        },
+        |_, _| {},
+    )
 }
 
-fn load_file(path: &str) -> Result<materialcraft_formats::sbs::SbsRead, String> {
+fn load_file(path: &str) -> io::Result<SbsRead> {
     let bytes = if path.starts_with("sbs://") {
-        materialcraft_formats::sbs::library::read(path)?
+        materialcraft_formats::sbs::library::read(path).map_err(io::Error::other)?
     } else {
         #[cfg(target_arch = "wasm32")]
-        return Err("external file is unavailable in the browser".into());
+        return Err(io::Error::other("external file is unavailable in the browser"));
         #[cfg(not(target_arch = "wasm32"))]
-        crate::linked_resource::read_regular(std::path::Path::new(path)).map_err(|error| error.to_string())?
+        crate::linked_resource::read_regular(std::path::Path::new(path))?
     };
-    crate::file_cmds::read_package_bytes(&bytes, path, &crate::file_cmds::linked_files(path)).map_err(|error| error.to_string())
+    crate::file_cmds::read_package_bytes(&bytes, path, &crate::file_cmds::linked_files(path)).map_err(io::Error::other)
 }
 
 const MAX_DEPENDENCY_READS: usize = 4096;
 
-fn resolve(package: &mut Package, pending: Vec<String>, read: &dyn Fn(&str) -> Result<materialcraft_formats::sbs::SbsRead, String>) -> LinkWarnings {
-    resolve_with_catalog(package, pending, read, |_, _| {})
-}
-
-fn read_references(package: &mut Package, pending: Vec<String>, catalog_read: impl FnMut(&str, &Arc<Package>)) -> LinkWarnings {
-    resolve_with_catalog(package, pending, &load_file, catalog_read)
-}
-
-/// Report the loaded snapshot without probing the filesystem or suggesting edits to library aliases
-fn release_header<'a>(path: &str, source: &'a Package) -> Option<(&'a str, &'a str)> {
-    let version = source.format_version.as_deref()?;
-    let (_, extension) = path.rsplit_once('.')?;
-    if path.contains("://") || !extension.eq_ignore_ascii_case(materialcraft_formats::sbs::SBS_EXT) || version.trim().is_empty() {
-        return None;
-    }
-
-    let schema = materialcraft_formats::sbs::output_format_version(Some(version));
-    (schema != version).then_some((version, schema))
-}
-
-fn header_warning(path: &str, source: &Package) -> Option<String> {
-    let (version, schema) = release_header(path, source)?;
-    Some(format!(
-        "Linked SBS `{path}` loaded with formatVersion {version}. Saving the caller leaves it unchanged. \
-         To write schema {schema}, back up the linked file and check for import warnings before saving it separately. \
-         For protected files, save a writable copy and relink the caller."
-    ))
+fn resolve(package: &mut Package, pending: Vec<String>, read: &dyn Fn(&str) -> io::Result<SbsRead>) -> Vec<String> {
+    resolve_with_catalog(package, None, pending, read, |_, _| {})
 }
 
 fn resolve_with_catalog(
     package: &mut Package,
-    mut pending: Vec<String>,
-    read: &dyn Fn(&str) -> Result<materialcraft_formats::sbs::SbsRead, String>,
+    owner: Option<&str>,
+    pending: Vec<String>,
+    read: &dyn Fn(&str) -> io::Result<SbsRead>,
     mut catalog_read: impl FnMut(&str, &Arc<Package>),
-) -> LinkWarnings {
+) -> Vec<String> {
+    let mut reader = dependency_reader::DependencyReader::new(read, MAX_DEPENDENCY_READS);
+    let mut warnings = Vec::new();
     let mut visited = BTreeSet::new();
-    let mut report = LinkWarnings::default();
-    let mut read_attempts = 0;
-    while let Some(path) = pending.pop() {
-        if !visited.insert(path.clone()) {
-            continue;
-        }
+    let mut reported = BTreeSet::new();
+    let mut work = vec![(None::<String>, pending)];
+    let mut sources = std::mem::take(&mut package.dependencies);
 
-        if let Some(source) = package.dependencies.get(&path) {
-            report.check_header(&path, source);
-            pending.extend(references(source));
-            continue;
-        }
-
-        // Cached snapshots only need traversal, while failed reads still spend the allowance
-        if read_attempts == MAX_DEPENDENCY_READS {
-            report.warnings.push("linked material exceeds the package dependency read limit".into());
-            break;
-        }
-
-        read_attempts += 1;
-        match read(&path) {
-            Ok(read) => {
-                report.warnings.extend(read.warnings);
-                let source = read.pkg;
-                let catalog_source = path.starts_with("sbs://");
-                for (name, dependency) in &source.dependencies {
-                    if let std::collections::btree_map::Entry::Vacant(entry) = package.dependencies.entry(name.clone()) {
-                        entry.insert(Arc::clone(dependency));
-                        if catalog_source {
-                            catalog_read(name, dependency);
-                        }
-                    }
-                }
-
-                report.check_header(&path, &source);
-                pending.extend(references(&source));
-                let source = Arc::new(source);
-                if catalog_source {
-                    catalog_read(&path, &source);
-                }
-                package.dependencies.insert(path, source);
+    // Resolve a caller's direct references together so a relative recovery belongs only to that caller
+    while let Some((key, paths)) = work.pop() {
+        let caller_path = key.as_deref().or(owner);
+        let mut moved = BTreeMap::new();
+        for path in paths.into_iter().rev() {
+            if visited.contains(&path) || moved.contains_key(&path) {
+                continue;
             }
-            Err(error) => report.warnings.push(format!("Could not resolve {path}: {error}")),
+
+            // The archive reader has already warned about absent members. Never try them on disk
+            if path.starts_with("mcraft://") && !sources.contains_key(&path) {
+                continue;
+            }
+
+            let caller = key.as_ref().and_then(|key| sources.get(key)).map_or(&*package, AsRef::as_ref);
+            let Some((target, loaded)) = reader.resolve(&path, caller_path, caller, &sources) else {
+                if reader.exhausted {
+                    break;
+                }
+
+                if reported.insert(path.clone())
+                    && let Some(warning) = reader.warning(&path)
+                {
+                    warnings.push(warning);
+                }
+                continue;
+            };
+
+            if let Some(loaded) = loaded {
+                warnings.extend(loaded.warnings);
+                install(&mut sources, &target, loaded.pkg, &mut catalog_read);
+            }
+
+            if target != path {
+                // A library's .sbs link is its stable name even when the bytes live in a .mcraft file
+                if recovery::is_library_storage(&path, &target)
+                    && let Some(source) = sources.get(&target)
+                {
+                    sources.insert(path, Arc::clone(source));
+                } else {
+                    moved.insert(path, target.clone());
+                }
+            }
+
+            if !visited.insert(target.clone()) {
+                continue;
+            }
+
+            if let Some(source) = sources.get(&target) {
+                let children = references(source);
+                if !children.is_empty() {
+                    work.push((Some(target), children));
+                }
+            }
+        }
+
+        if let Some(key) = key {
+            if !key.contains("://")
+                && let Some(source) = sources.get(&key)
+                && let Some(repaired) = recovery::reconnect(source, &sources, &moved, &mut warnings)
+            {
+                sources.insert(key, Arc::new(repaired));
+            }
+        } else if let Some(repaired) = recovery::reconnect(package, &sources, &moved, &mut warnings) {
+            *package = repaired;
+        }
+
+        if reader.exhausted {
+            warnings.push("linked material exceeds the package dependency read limit".into());
+            break;
         }
     }
 
-    report
+    package.dependencies = sources;
+    warnings
+}
+
+fn install(sources: &mut BTreeMap<String, Arc<Package>>, path: &str, package: Package, catalog_read: &mut impl FnMut(&str, &Arc<Package>)) {
+    let catalog_source = path.starts_with("sbs://");
+    for (name, dependency) in &package.dependencies {
+        if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(name.clone()) {
+            entry.insert(Arc::clone(dependency));
+            if catalog_source {
+                catalog_read(name, dependency);
+            }
+        }
+    }
+
+    let source = Arc::new(package);
+    if catalog_source {
+        catalog_read(path, &source);
+    }
+    sources.insert(path.to_owned(), source);
 }
 
 #[cfg(test)]
@@ -338,18 +353,17 @@ mod tests {
     use std::{cell::Cell, sync::Arc};
 
     #[test]
-    fn header_advice_follows_the_writers_format_rule() {
-        let mut source = Package::new("Source");
-        for version in [None, Some(""), Some("  "), Some("1.1.0.202401"), Some("1.2.3.4"), Some("a.b.c")] {
-            source.format_version = version.map(String::from);
-            assert!(header_warning("source.sbs", &source).is_none(), "{version:?}");
+    fn saving_corrects_release_headers_and_preserves_other_schema_revisions() {
+        let mut session = crate::Session::new(Package::new("Source"));
+        for version in ["1.2.3.4", "a.b.c", "99.0.0"] {
+            session.pkg.format_version = Some(version.into());
+            session.record_saved_header("source.SBS");
+            assert_eq!(session.pkg.format_version.as_deref(), Some(materialcraft_formats::sbs::output_format_version(Some(version))));
         }
-        source.format_version = Some("99.0.0".into());
-        assert!(header_warning("source.sbs", &source).unwrap().contains("99.0.0"));
     }
 
     #[test]
-    fn cached_legacy_links_warn_once_without_reading_unrelated_sources() {
+    fn cached_legacy_links_stay_quiet_without_reading_unrelated_sources() {
         let mut root = Package::new("Caller");
         let mut old = Package::new("Old");
         old.format_version = Some("0.1.3".into());
@@ -362,13 +376,12 @@ mod tests {
 
         let report = resolve(&mut root, pending, &|_| {
             reads.set(reads.get() + 1);
-            Err("unavailable".into())
+            Err(std::io::Error::other("unavailable"))
         });
 
         assert_eq!(reads.get(), 0);
-        assert!(report.warnings.is_empty());
-        assert_eq!(report.local.len(), 1, "{report:?}");
-        assert!(report.local["linked.SBS"].contains("linked.SBS"));
+        assert!(report.is_empty());
+        assert_eq!(root.dependencies["linked.SBS"].format_version.as_deref(), Some("0.1.3"));
     }
 
     #[test]
@@ -390,7 +403,7 @@ mod tests {
                 assert_eq!(path, "new");
                 Ok(materialcraft_formats::sbs::SbsRead { pkg: Package::new(path), warnings: vec![] })
             });
-            assert!(report.warnings.is_empty() && report.local.is_empty(), "{report:?}");
+            assert!(report.is_empty(), "{report:?}");
             assert_eq!(calls.get(), 1);
             assert!(package.dependencies.contains_key("new"));
         }
@@ -402,9 +415,9 @@ mod tests {
         let pending = (0..=MAX_DEPENDENCY_READS).flat_map(|i| [format!("missing{i}"), format!("missing{i}")]).collect();
         let report = resolve(&mut Package::new("root"), pending, &|_| {
             calls.set(calls.get() + 1);
-            Err("missing".into())
+            Err(std::io::Error::other("missing"))
         });
         assert_eq!(calls.get(), MAX_DEPENDENCY_READS);
-        assert!(report.warnings.last().unwrap().contains("dependency read limit"));
+        assert!(report.last().unwrap().contains("dependency read limit"));
     }
 }

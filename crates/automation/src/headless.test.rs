@@ -35,22 +35,21 @@ mod end_merge_tests {
     }
 
     #[test]
-    fn linked_header_advice_stays_local_when_an_agent_inspects_the_same_session() {
+    fn ordinary_import_warnings_survive_session_handoff() {
         let directory = tempfile::tempdir().unwrap();
         let path = "caller.sbs";
         let mut session = materialcraft_engine::new_session();
         std::fs::write(directory.path().join(path), materialcraft_engine::formats::sbs::write_sbs(&session.pkg).unwrap()).unwrap();
         session.path = Some(path.into());
         session.load_warnings.push("ordinary warning".into());
-        session.local_link_advice.insert("source.sbs".into(), "local source.sbs advice".into());
         let mut trusted = Headless::new(session, Filesystem::TrustedLocal);
-        assert_eq!(trusted.inspect()["package"]["warnings"], json!(["ordinary warning", "local source.sbs advice"]));
+        let trusted_warnings = trusted.inspect()["package"]["warnings"].clone();
+        assert_eq!(trusted_warnings, json!(["ordinary warning"]));
 
         let workspace = crate::AuthorizedWorkspace::new(Some(directory.path()), None).unwrap();
         let mut agent = Headless::confined(trusted.into_session(), workspace);
         let report = agent.open(path).unwrap();
-        assert_eq!(report["package"]["warnings"], json!(["ordinary warning"]));
-        assert!(!report.to_string().contains("local source.sbs advice"));
+        assert_eq!(report["package"]["warnings"], trusted_warnings);
         let mut denied = Headless::new(agent.into_session(), Filesystem::Denied);
         assert_eq!(denied.inspect()["package"]["warnings"], json!(["ordinary warning"]));
     }
@@ -67,8 +66,7 @@ mod end_merge_tests {
             let xml = String::from_utf8(sbs::write_sbs(&session.pkg).unwrap()).unwrap().replacen(schema, "0.1.3", 1);
             std::fs::write(&file, xml).unwrap();
             let key = file.canonicalize().unwrap().to_string_lossy().into_owned();
-            session.local_link_advice.insert(key.clone(), "source advice".into());
-            session.local_link_advice.insert("other.sbs".into(), "other advice".into());
+            session.load_warnings.push("unrelated import error".into());
             file_cmds::open_file(&mut session, &key).unwrap();
             let mut denied = Headless::new(session, Filesystem::Denied);
             assert!(denied.save(None).is_err());
@@ -84,8 +82,7 @@ mod end_merge_tests {
             let mut saved = writer.into_session();
             assert_eq!(saved.pkg.format_version.as_deref(), Some(schema));
             saved.activate_document(0).unwrap();
-            assert_eq!(saved.local_link_advice.len(), 1);
-            assert!(saved.local_link_advice.contains_key("other.sbs"));
+            assert_eq!(saved.load_warnings, ["unrelated import error"]);
             assert_eq!(saved.pkg.dependencies[&key].format_version.as_deref(), Some(schema));
         }
     }
@@ -109,7 +106,6 @@ mod end_merge_tests {
         execute(&mut session, "graph.instance.add", &json!({"document":linked, "graph":"Old"})).unwrap();
         execute(&mut session, "package.close", &json!({"document":linked})).unwrap();
         session.modified = false;
-        session.local_link_advice.insert(key.clone(), "source advice".into());
         let mut replacement = Package::new("New");
         replacement.graphs.push(materialcraft_engine::samples::template("pbr", "Replacement", 4).unwrap());
         file_cmds::open_bytes(&mut session, &sbs::write_sbs(&replacement).unwrap(), None).unwrap();
@@ -123,7 +119,7 @@ mod end_merge_tests {
         assert_eq!(cached.format_version.as_deref(), Some(sbs::output_format_version(None)));
         saved.activate_document(0).unwrap();
         assert!(saved.modified);
-        assert!(saved.local_link_advice.is_empty());
+        assert!(saved.load_warnings.is_empty());
     }
 
     #[test]

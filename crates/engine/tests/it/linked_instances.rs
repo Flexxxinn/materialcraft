@@ -371,6 +371,7 @@ fn saved_dependencies_reopen_without_source_files_in_explorer_and_missing_source
     file_cmds::open_file(&mut missing, target_path.to_str().unwrap()).unwrap();
     execute(&mut missing, "graph.open", &json!({"graph": "Target"})).unwrap();
 
+    assert!(missing.load_warnings.iter().any(|warning| warning.contains("source.sbs")));
     assert_eq!(missing.graph().unwrap().connections.len(), 1);
 
     let resaved = file_cmds::save_bytes(&missing).unwrap();
@@ -390,7 +391,178 @@ fn assert_instance_color(session: &mut Session, instance: NodeId, expected: [f32
 }
 
 #[test]
-fn older_link_warns_until_the_source_is_saved_separately() {
+fn moved_sbs_and_graph_reconnect_by_name_and_keep_the_new_paths_on_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let old = root.join("original/source.sbs");
+    let new = root.join("source.sbs");
+    let caller = root.join("caller.sbs");
+    std::fs::create_dir(old.parent().unwrap()).unwrap();
+    let (mut package, _) = source();
+    package.graphs[0].folder = "Old".into();
+    let mut setup = Session::new(package.clone());
+    execute(&mut setup, "file.save", &json!({"path":old})).unwrap();
+    let mut target = Package::new("Caller");
+    target.graphs.push(float_graph("Target"));
+    open(&mut setup, &target, caller.to_str().unwrap());
+    execute(&mut setup, "graph.instance.add", &json!({"document":0,"graph":"Old/Source"})).unwrap();
+    execute(&mut setup, "file.save", &json!({})).unwrap();
+    let saved = std::fs::read(&caller).unwrap();
+
+    package.graphs[0].folder = "New".into();
+    let replacement = String::from_utf8(formats::sbs::write_sbs(&package).unwrap()).unwrap().replacen(formats::sbs::output_format_version(None), "0.1.3", 1);
+    std::fs::write(&new, &replacement).unwrap();
+    let reopen = || {
+        let mut session = Session::new(Package::new("Initial"));
+        file_cmds::open_file(&mut session, caller.to_str().unwrap()).unwrap();
+        session
+    };
+    let exact = reopen();
+    assert_eq!(exact.graph().unwrap().instances().next().unwrap().graph, "Old/Source");
+
+    std::fs::remove_file(old).unwrap();
+    let mut recovered = reopen();
+    assert!(recovered.load_warnings.is_empty(), "{:?}", recovered.load_warnings);
+    let instance = recovered.graph().unwrap().instances().next().unwrap();
+    assert_eq!(instance.graph, "New/Source");
+    assert_eq!(std::path::Path::new(&instance.package), new.canonicalize().unwrap());
+    assert_eq!(std::fs::read(&caller).unwrap(), saved);
+    let id = recovered.graph().unwrap().nodes.iter().find(|n| n.instance.is_some()).unwrap().id;
+    assert_instance_color(&mut recovered, id, [0.25, 0.5, 0.75, 1.0]);
+
+    execute(&mut recovered, "file.save", &json!({})).unwrap();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), replacement);
+    let saved = std::fs::read_to_string(&caller).unwrap();
+    assert!(!saved.contains("original/source.sbs") && saved.contains("New/Source"), "{saved}");
+    let reloaded = reopen();
+    assert!(reloaded.load_warnings.is_empty());
+    assert_eq!(reloaded.graph().unwrap().instances().next().unwrap().graph, "New/Source");
+
+    let converted = new.with_extension("mcraft");
+    let archive = formats::project::ProjectFiles::build(&package, "source.mcraft", true).unwrap();
+    std::fs::write(&converted, archive.zip().unwrap()).unwrap();
+    std::fs::remove_file(&new).unwrap();
+    let mut recovered = reopen();
+    assert!(recovered.load_warnings.is_empty(), "{:?}", recovered.load_warnings);
+    let instance = recovered.graph().unwrap().instances().next().unwrap();
+    assert_eq!(std::path::Path::new(&instance.package), converted.canonicalize().unwrap());
+    assert_instance_color(&mut recovered, id, [0.25, 0.5, 0.75, 1.0]);
+}
+
+#[test]
+fn scoped_recovery_requires_a_unique_matching_graph_and_respects_the_original_read() {
+    use std::cell::RefCell;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let caller = root.join("caller.sbs");
+    let old = root.join("previous/source.sbs");
+    let new = root.join("source.sbs");
+    let (mut package, _) = source();
+    package.graphs[0].folder = "Original".into();
+    let mut setup = Session::new(package.clone());
+    setup.path = Some(old.to_string_lossy().into_owned());
+    let mut target = Package::new("Caller");
+    target.graphs.push(float_graph("Target"));
+    open(&mut setup, &target, caller.to_str().unwrap());
+    execute(&mut setup, "graph.instance.add", &json!({"document":0,"graph":"Original/Source"})).unwrap();
+    let saved = file_cmds::save_bytes(&setup).unwrap();
+    let reads = RefCell::new(Vec::new());
+    let reopen = |original: Option<&[u8]>, sibling: Option<&[u8]>| {
+        reads.borrow_mut().clear();
+        let mut session = Session::new(Package::new("Initial"));
+        file_cmds::open_bytes_scoped(&mut session, &saved, caller.to_str().unwrap(), &|file| {
+            let file = std::path::Path::new(file);
+            reads.borrow_mut().push(file.to_path_buf());
+            if file == old {
+                original.map(<[u8]>::to_vec)
+            } else if file == new {
+                sibling.map(<[u8]>::to_vec)
+            } else {
+                assert_eq!(file, new.with_extension("mcraft"));
+                None
+            }
+        })
+        .unwrap();
+        session
+    };
+
+    package.graphs[0].folder = "Moved".into();
+    let unique = formats::sbs::write_sbs(&package).unwrap();
+    let exact = reopen(Some(&unique), None);
+    assert_eq!(exact.graph().unwrap().instances().next().unwrap().graph, "Moved/Source");
+    assert_eq!(reads.borrow().as_slice(), std::slice::from_ref(&old));
+
+    let recovered = reopen(None, Some(&unique));
+    assert_eq!(recovered.graph().unwrap().instances().next().unwrap().graph, "Moved/Source");
+    assert_eq!(reads.borrow().as_slice(), [old.clone(), new.clone()]);
+    assert!(recovered.load_warnings.is_empty());
+
+    let invalid = reopen(Some(b"malformed"), Some(&unique));
+    assert!(!invalid.load_warnings.is_empty());
+    assert_eq!(reads.borrow().as_slice(), std::slice::from_ref(&old));
+    assert_eq!(invalid.graph().unwrap().instances().next().unwrap().graph, "Original/Source");
+
+    let mut duplicate = package.graphs[0].clone();
+    duplicate.folder = "Another".into();
+    package.graphs.push(duplicate);
+    let ambiguous = formats::sbs::write_sbs(&package).unwrap();
+    package.graphs.truncate(1);
+    package.graphs[0].name = "Different".into();
+    let wrong = formats::sbs::write_sbs(&package).unwrap();
+    let missing_graph = reopen(Some(&wrong), Some(&unique));
+    assert!(missing_graph.load_warnings.iter().any(|warning| warning.contains("Original/Source")));
+    assert_eq!(reads.borrow().as_slice(), std::slice::from_ref(&old));
+    for sibling in [Some(ambiguous.as_slice()), Some(wrong.as_slice()), None] {
+        let missing = reopen(None, sibling);
+        let reference = missing.graph().unwrap().instances().next().unwrap();
+        assert_eq!(reference.graph, "Original/Source");
+        assert_eq!(std::path::Path::new(&reference.package), old);
+        assert!(!missing.load_warnings.is_empty());
+        assert!(!missing.pkg.dependencies.contains_key(new.to_str().unwrap()));
+    }
+}
+
+#[test]
+fn incomplete_archive_opens_with_a_warning_and_keeps_the_wired_instance_disconnected() {
+    let (source, _) = source();
+    let mut setup = Session::new(source);
+    setup.path = Some("source.sbs".into());
+    let mut target = Package::new("Caller");
+    target.graphs.push(float_graph("Target"));
+    open(&mut setup, &target, "caller.sbs");
+    let instance = execute(&mut setup, "graph.instance.add", &json!({"document":0, "graph":"Source"})).unwrap()["id"].as_u64().unwrap();
+    let output = execute(&mut setup, "graph.node.add", &json!({"def":"output"})).unwrap()["id"].as_u64().unwrap();
+    execute(&mut setup, "graph.connect", &json!({"from":instance, "fromPort":"color", "to":output})).unwrap();
+
+    let mut files = formats::project::ProjectFiles::build(&setup.pkg, "caller.mcraft", true).unwrap();
+    let member = files.files.keys().find(|path| **path != files.entry).unwrap().clone();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("caller.mcraft");
+    std::fs::write(&path, files.zip().unwrap()).unwrap();
+    let mut cached = Session::new(Package::new("Initial"));
+    file_cmds::open_file(&mut cached, path.to_str().unwrap()).unwrap();
+    assert!(cached.load_warnings.is_empty());
+
+    files.files.remove(&member);
+    let mut session = Session::new(Package::new("Initial"));
+    file_cmds::open_bytes_scoped(&mut session, &files.zip().unwrap(), "caller.mcraft", &|_| panic!("read outside the archive")).unwrap();
+
+    assert!(session.load_warnings.iter().any(|warning| warning.contains(&member)), "{:?}", session.load_warnings);
+    let graph = session.graph().unwrap();
+    assert_eq!(graph.connections.len(), 1);
+    let instance = graph.nodes.iter().find(|node| node.instance.is_some()).unwrap().id;
+    assert!(session.cook().nodes[&instance].error.is_some());
+
+    assert_instance_color(&mut cached, instance, [0.25, 0.5, 0.75, 1.0]);
+    std::fs::write(&path, files.zip().unwrap()).unwrap();
+    let reload = execute(&mut cached, "file.reload", &json!({})).unwrap();
+    assert!(!reload["warnings"].as_array().unwrap().is_empty());
+    assert!(cached.cook().nodes[&instance].error.is_some(), "reload must discard obsolete archive members");
+}
+
+#[test]
+fn older_link_loads_quietly_and_is_upgraded_only_when_saved_separately() {
     let directory = tempfile::tempdir().unwrap();
     let linked = directory.path().join("source.sbs");
     let caller = directory.path().join("caller.sbs");
@@ -411,7 +583,6 @@ fn older_link_warns_until_the_source_is_saved_separately() {
     file_cmds::open_bytes_scoped(&mut denied, &std::fs::read(&caller).unwrap(), caller.to_str().unwrap(), &|_| None).unwrap();
     assert!(denied.load_warnings.iter().any(|warning| warning.contains("missing or inaccessible dependency")));
     assert!(denied.load_warnings.iter().all(|warning| !warning.contains("0.1.3")));
-    assert!(denied.local_link_advice.is_empty());
 
     let reopen = |file: &std::path::Path| {
         let mut fresh = Session::new(Package::new("Initial"));
@@ -422,37 +593,35 @@ fn older_link_warns_until_the_source_is_saved_separately() {
     let mut loaded = reopen(&caller);
 
     assert!(loaded.load_warnings.is_empty(), "{:?}", loaded.load_warnings);
-    assert_eq!(loaded.local_link_advice.len(), 1, "{:?}", loaded.local_link_advice);
-    let warning = loaded.local_link_advice.values().next().unwrap();
-    assert!(warning.contains("source.sbs") && warning.contains("0.1.3") && warning.contains(schema), "{warning}");
-    assert!(warning.contains("writable copy") && warning.contains("relink"), "{warning}");
+    let linked_key = linked.canonicalize().unwrap().to_string_lossy().into_owned();
+    assert_eq!(loaded.pkg.dependencies[&linked_key].format_version.as_deref(), Some("0.1.3"));
     let inspection = materialcraft_engine::inspect::session(&loaded, None);
     assert!(!inspection["package"]["warnings"].to_string().contains("0.1.3"));
     assert!(!inspection["log"].to_string().contains("0.1.3"));
     let caller_id = loaded.document_id;
     loaded.activate_document(0).unwrap();
-    assert!(loaded.local_link_advice.is_empty());
+    assert!(loaded.load_warnings.is_empty());
     loaded.activate_document(caller_id).unwrap();
-    assert_eq!(loaded.local_link_advice.len(), 1);
+    assert!(loaded.load_warnings.is_empty());
     assert!(!loaded.modified);
     let before = std::fs::read(&caller).unwrap();
     execute(&mut loaded, "file.save", &json!({})).unwrap();
     assert_eq!(std::fs::read_to_string(&linked).unwrap(), old);
     assert_eq!(std::fs::read(&caller).unwrap(), before);
-    assert_eq!(loaded.local_link_advice.len(), 1);
+    assert!(loaded.load_warnings.is_empty());
 
     file_cmds::open_file(&mut loaded, linked.to_str().unwrap()).unwrap();
     execute(&mut loaded, "file.save", &json!({})).unwrap();
     loaded.activate_document(caller_id).unwrap();
-    assert!(loaded.local_link_advice.is_empty());
+    assert!(loaded.load_warnings.is_empty());
     assert!(!loaded.modified);
     execute(&mut loaded, "file.reload", &json!({})).unwrap();
-    assert!(loaded.local_link_advice.is_empty());
+    assert!(loaded.load_warnings.is_empty());
     let mut migrated = reopen(&caller);
 
     assert_eq!(std::fs::read(&caller).unwrap(), before);
     assert!(migrated.load_warnings.is_empty(), "{:?}", migrated.load_warnings);
-    assert!(migrated.local_link_advice.is_empty());
+    assert_eq!(migrated.pkg.dependencies[&linked_key].format_version.as_deref(), Some(schema));
     let instance = migrated.graph().unwrap().nodes.iter().find(|node| node.def == "graph_instance").unwrap().id;
     let original = [0.25, 0.5, 0.75, 1.0];
     assert_instance_color(&mut migrated, instance, original);
@@ -484,7 +653,7 @@ fn undo_in_active_and_inactive_documents_preserves_the_saved_schema() {
 }
 
 #[test]
-fn discarding_a_changed_link_and_replacing_its_dependency_refresh_transitive_advice() {
+fn discarding_a_changed_link_and_replacing_its_dependency_refresh_transitive_sources() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first.sbs");
     let second = dir.path().join("second.sbs");
@@ -506,25 +675,33 @@ fn discarding_a_changed_link_and_replacing_its_dependency_refresh_transitive_adv
     let mut session = Session::new(package);
     file_cmds::open_file(&mut session, outer.to_str().unwrap()).unwrap();
     let caller = session.document_id;
-    assert_eq!(session.local_link_advice.len(), 1);
-    assert!(session.local_link_advice.keys().any(|path| path.ends_with("first.sbs")));
+    assert!(session.load_warnings.is_empty());
+    let mid = &session.pkg.dependencies[middle.canonicalize().unwrap().to_str().unwrap()];
+    let instance = mid.graphs[0].instances().next().unwrap();
+    assert_eq!(std::path::Path::new(&instance.package), first.canonicalize().unwrap());
+    assert_eq!(session.pkg.dependencies[&instance.package].format_version.as_deref(), Some("0.1.3"));
 
     file_cmds::open_file(&mut session, middle.to_str().unwrap()).unwrap();
     let document = session.document_id;
     execute(&mut session, "graph.node.add", &json!({"def":"uniform"})).unwrap();
-    let replacement = std::fs::read_to_string(&middle).unwrap().replace("first.sbs", "second.sbs");
+    // The replacement refers to an old folder. Recover it relative to the middle package
+    let replacement = std::fs::read_to_string(&middle).unwrap().replace("first.sbs", "old/second.sbs");
     std::fs::write(&middle, replacement).unwrap();
     session.activate_document(caller).unwrap();
     execute(&mut session, "package.close", &json!({"document":document, "discard":true})).unwrap();
-    assert_eq!(session.local_link_advice.len(), 1);
-    assert!(session.local_link_advice.keys().any(|path| path.ends_with("second.sbs")));
+    assert!(session.load_warnings.is_empty());
+    let mid = &session.pkg.dependencies[middle.canonicalize().unwrap().to_str().unwrap()];
+    let instance = mid.graphs[0].instances().next().unwrap();
+    assert_eq!(std::path::Path::new(&instance.package), second.canonicalize().unwrap());
+    assert_eq!(session.pkg.dependencies[&instance.package].format_version.as_deref(), Some("0.1.3"));
 
     session.activate_document(0).unwrap();
     execute(&mut session, "graph.node.add", &json!({"def":"uniform"})).unwrap();
     execute(&mut session, "file.saveCopyAs", &json!({"path":second})).unwrap();
     assert!(session.path.is_none() && session.modified);
     session.activate_document(caller).unwrap();
-    assert!(session.local_link_advice.is_empty());
+    let saved = &session.pkg.dependencies[second.canonicalize().unwrap().to_str().unwrap()];
+    assert_eq!(saved.format_version.as_deref(), Some(formats::sbs::output_format_version(None)));
     assert_eq!(std::fs::read_to_string(first).unwrap(), old);
 }
 
@@ -555,7 +732,7 @@ fn saving_a_copy_over_a_closed_link_preserves_the_clean_origin() {
 }
 
 #[test]
-fn discarding_a_link_updates_header_advice_only_for_its_callers() {
+fn discarding_a_link_restores_its_saved_contents_without_version_warnings() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("source.sbs");
     let (source, _) = source();
@@ -571,7 +748,8 @@ fn discarding_a_link_updates_header_advice_only_for_its_callers() {
         execute(&mut session, "graph.instance.add", &json!({"document":0, "graph":"Source"})).unwrap();
     }
     let unrelated = open(&mut session, &target, dir.path().join("other.sbs").to_str().unwrap());
-    for (disk, expected) in [(&old, 1), (&current, 0)] {
+    let key = file.canonicalize().unwrap().to_string_lossy().into_owned();
+    for (disk, expected) in [(&old, "0.1.3"), (&current, formats::sbs::output_format_version(None))] {
         file_cmds::open_file(&mut session, file.to_str().unwrap()).unwrap();
         let document = session.document_id;
         let value = session.graph().unwrap().nodes.iter().find(|node| node.def == "uniform").unwrap().id;
@@ -582,10 +760,14 @@ fn discarding_a_link_updates_header_advice_only_for_its_callers() {
 
         for &caller in &callers {
             session.activate_document(caller).unwrap();
-            assert_eq!(session.local_link_advice.len(), expected);
+            assert!(session.load_warnings.is_empty());
+            assert_eq!(session.pkg.dependencies[&key].format_version.as_deref(), Some(expected));
+            let id = session.graph().unwrap().nodes.iter().find(|node| node.instance.is_some()).unwrap().id;
+            assert_instance_color(&mut session, id, [0.25, 0.5, 0.75, 1.0]);
         }
         session.activate_document(unrelated).unwrap();
-        assert!(session.local_link_advice.is_empty());
+        assert!(session.load_warnings.is_empty());
+        assert!(!session.modified);
     }
 }
 

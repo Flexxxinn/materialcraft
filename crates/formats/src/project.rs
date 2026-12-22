@@ -1,6 +1,8 @@
 //! SBS XML and its adjacent resources, either as files or a MaterialCraft ZIP.
 //! Both representations use the same clean-room SBS reader and writer.
 
+pub mod link_recovery;
+mod members;
 mod project_archive;
 mod project_files;
 pub(crate) use project_archive::ProjectArchive;
@@ -128,53 +130,80 @@ pub fn read_files(
     linked: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<sbs::SbsRead> {
     let root = &archive.entry;
-    let files = &archive.files;
     let prefix = dependency_prefix(identity);
+    let members = members::Members::new(archive, linked);
+    let initial = members.read(root, identity, catalog_document)?;
+    let mut pending = BTreeMap::from([(root.clone(), initial)]);
     let mut packages = BTreeMap::new();
-    let mut pending = vec![root.clone()];
     let mut warnings = Vec::new();
     let mut root_referenced = false;
-    while let Some(file) = pending.pop() {
-        if packages.contains_key(&file) {
-            continue;
-        }
-
-        let content = files.get(&file).ok_or_else(|| bad(format!("Missing archived package `{file}`")))?;
-        let reader = |reference: &str| {
-            if reference.starts_with("sbs://") {
-                linked(reference)
-            } else {
-                resolve(&file, reference).ok().and_then(|path| files.get(&path).map(|bytes| bytes.as_slice().to_vec()))
-            }
-        };
-        let mut read = match catalog_document {
-            Some(document) if file == *root => document.read(identity, &reader)?,
-            _ => sbs::read_sbs(content.as_slice(), &file, &reader)?,
-        };
-
+    // Cache rejected candidates too. A different caller may need a different graph in the same file
+    let mut candidates = BTreeMap::new();
+    while let Some((file, mut read)) = pending.pop_first() {
         warnings.append(&mut read.warnings);
-        for resource in &mut read.pkg.resources {
-            detach_archive_member(resource);
-        }
-
         let mut names = BTreeMap::new();
         for reference in references(&read.pkg) {
-            if reference.starts_with("sbs://") {
+            if reference.starts_with("sbs://") || names.contains_key(&reference) {
                 continue;
             }
 
-            let target = resolve(&file, &reference)?;
-            if !files.contains_key(&target) {
-                return Err(bad(format!("Missing archived dependency `{target}`")));
+            let Ok(original) = resolve(&file, &reference) else {
+                // A bad reference is isolated from valid members. Invalid ZIP entries still reject the archive
+                warnings.push(format!("Ignored invalid archived dependency `{reference}` in `{file}`"));
+                names.insert(reference.clone(), format!("{prefix}{reference}"));
+                continue;
+            };
+            // Keep even a missing reference private to this archive
+            names.insert(reference.clone(), format!("{prefix}{original}"));
+            let Some(target) = members.find(&original, &file) else {
+                warnings.push(format!("Could not resolve archived dependency `{original}` in `{file}`"));
+                continue;
+            };
+
+            if target != file {
+                let loaded = packages.get(target).or_else(|| pending.get(target).map(|read| &read.pkg));
+                let source = match loaded {
+                    Some(source) => source,
+                    None => match candidates.entry(target).or_insert_with(|| members.read(target, target, None)) {
+                        Ok(read) => &read.pkg,
+                        Err(error) => {
+                            warnings.push(format!("Could not read archived dependency `{original}` in `{file}`: {error}"));
+                            continue;
+                        }
+                    },
+                };
+
+                if target != original && !link_recovery::accepts(&read.pkg, &reference, source) {
+                    warnings.push(format!("Could not resolve `{original}` in `{file}`: `{target}` lacks a unique matching graph"));
+                    continue;
+                }
+
+                if let Some(Ok(next)) = candidates.remove(target) {
+                    pending.insert(target.to_owned(), next);
+                }
             }
 
-            root_referenced |= target == *root;
-            names.insert(reference, format!("{prefix}{target}"));
-            pending.push(target);
+            root_referenced |= target == root;
+            if target != original {
+                names.insert(reference, format!("{prefix}{target}"));
+            }
         }
 
         remap(&mut read.pkg, &names, "");
         packages.insert(file, read.pkg);
+    }
+
+    // Resolve graph moves after all members are available, including forward references and cycles
+    if packages.len() > 1 || root_referenced {
+        let unchanged = BTreeMap::new();
+        let repairs: Vec<_> = packages
+            .iter()
+            .filter_map(|(path, package)| {
+                let repaired = link_recovery::reconnect(package, &unchanged, |file| packages.get(file.strip_prefix(&prefix)?), &mut warnings)?;
+                Some((path.clone(), repaired))
+            })
+            .collect();
+        packages.extend(repairs);
     }
 
     // Keep the root alias when a graph refers to its archive member by filename
