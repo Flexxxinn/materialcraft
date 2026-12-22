@@ -12,7 +12,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{discard?: bool} reloads the current package; unsaved changes require explicit discard",
-            |session| { session.path.as_ref().map(|_| ()).ok_or_else(|| "the package has no file to reload".into()) },
+            |session| { reload_path(session).map(|_| ()).ok_or_else(|| "the package has no file to reload".into()) },
             reload
         ),
         cmd!(
@@ -27,22 +27,32 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// An incomplete archive can be re-read after repair without granting in-place save.
+fn reload_path(session: &Session) -> Option<&str> {
+    session.path.as_deref().or(session.recovery_origin.as_deref())
+}
+
 fn reload(session: &mut Session, parameters: &Value) -> Result<Value> {
     if session.modified && parameters.get("discard").and_then(Value::as_bool) != Some(true) {
         return Err(bad("file.reload", "save the package or explicitly discard its edits"));
     }
 
-    let path = session.path.clone().ok_or_else(|| bad("file.reload", "the package has no file to reload"))?;
+    let path = reload_path(session).map(str::to_owned).ok_or_else(|| bad("file.reload", "the package has no file to reload"))?;
     let bytes = read_package(&path)?;
     let linked = crate::file_cmds::linked_files(&path);
     let mut read = crate::file_cmds::read_package_bytes(&bytes, &path, &linked)?;
     let safe_path = read.warnings.is_empty().then_some(path.clone());
-    session.seed_file_links(&mut read.pkg, Some(&path));
-    read.warnings.extend(session.load_file_links(&mut read.pkg, Some(&path)));
+    let changed = session.reload_file_links(&mut read, &path);
 
     crate::file_cmds::replace_package(session, read.pkg, safe_path);
+    if session.path.is_none() {
+        session.recovery_origin = Some(path);
+    }
+    for warning in &read.warnings {
+        session.warn(warning.clone());
+    }
     session.load_warnings = read.warnings;
-    session.refresh_links();
+    session.refresh_links_from(changed);
     session.modified = false;
     Ok(json!({"path": session.path, "warnings": session.load_warnings}))
 }

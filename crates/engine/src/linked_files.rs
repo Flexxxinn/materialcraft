@@ -41,6 +41,37 @@ impl crate::Session {
         }
     }
 
+    /// A reload must see files repaired on disk. Prefer live documents (including unsaved edits),
+    /// library entries and the members just read from this archive over a filesystem lookup.
+    pub(crate) fn reload_file_links(&mut self, read: &mut SbsRead, owner: &str) -> BTreeSet<String> {
+        self.seed_file_links(&mut read.pkg, Some(owner));
+        let open: BTreeSet<_> = self.open_packages().into_iter().filter_map(|(_, _, path, _)| path).chain([owner]).collect();
+        let members: Vec<_> = open.iter().map(|path| materialcraft_formats::project::dependency_prefix(path)).collect();
+        // The resolver installs an archive's members into vacant slots. Keeping a closed
+        // archive's old members here would mix its new entry graph with the previous contents.
+        read.pkg.dependencies.retain(|path, _| {
+            open.contains(path.as_str())
+                || path.starts_with("sbs://")
+                || self.library_sources.contains_key(path)
+                || members.iter().any(|prefix| path.starts_with(prefix))
+        });
+        read.warnings.extend(self.load_file_links(&mut read.pkg, Some(owner)));
+
+        // A missing file must not reappear when the shared snapshots are attached again.
+        let mut changed = BTreeSet::new();
+        for path in crate::linked_packages::reachable(&read.pkg, &read.pkg.dependencies) {
+            let previous = self.linked_sources.get(path);
+            let current = read.pkg.dependencies.get(path);
+            if previous != current {
+                changed.insert(path.to_owned());
+                if current.is_none() {
+                    self.linked_sources.remove(path);
+                }
+            }
+        }
+        changed
+    }
+
     pub(crate) fn load_file_links(&mut self, package: &mut Package, owner: Option<&str>) -> Vec<String> {
         let pending = references(package);
         self.load_sources(package, owner, pending)

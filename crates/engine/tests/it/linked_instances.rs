@@ -391,6 +391,43 @@ fn assert_instance_color(session: &mut Session, instance: NodeId, expected: [f32
 }
 
 #[test]
+fn reload_reconnects_a_repaired_graph_and_respects_edits_in_an_open_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("source.sbs");
+    let caller = dir.path().join("caller.sbs");
+    let (mut package, value) = source();
+    let mut setup = Session::new(package.clone());
+    execute(&mut setup, "file.save", &json!({"path":linked})).unwrap();
+    let mut target = Package::new("Caller");
+    target.graphs.push(float_graph("Target"));
+    open(&mut setup, &target, caller.to_str().unwrap());
+    execute(&mut setup, "graph.instance.add", &json!({"document":0, "graph":"Source"})).unwrap();
+    execute(&mut setup, "file.save", &json!({})).unwrap();
+
+    let original = std::fs::read(&linked).unwrap();
+    package.graphs[0].name = "Other".into();
+    std::fs::write(&linked, formats::sbs::write_sbs(&package).unwrap()).unwrap();
+    let mut session = Session::new(Package::new("Initial"));
+    file_cmds::open_file(&mut session, caller.to_str().unwrap()).unwrap();
+    let caller_id = session.document_id;
+    let instance = session.graph().unwrap().nodes.iter().find(|node| node.instance.is_some()).unwrap().id;
+    assert!(session.cook().nodes[&instance].error.is_some());
+
+    std::fs::write(&linked, &original).unwrap();
+    execute(&mut session, "file.reload", &json!({})).unwrap();
+    assert!(session.load_warnings.is_empty(), "{:?}", session.load_warnings);
+    assert_instance_color(&mut session, instance, [0.25, 0.5, 0.75, 1.0]);
+
+    file_cmds::open_file(&mut session, linked.to_str().unwrap()).unwrap();
+    let edited = [0.8, 0.2, 0.1, 1.0];
+    execute(&mut session, "graph.node.param", &json!({"id":value.0, "param":"color", "value":edited})).unwrap();
+    session.activate_document(caller_id).unwrap();
+    execute(&mut session, "file.reload", &json!({"discard":true})).unwrap();
+    assert_instance_color(&mut session, instance, edited);
+    assert_eq!(std::fs::read(linked).unwrap(), original);
+}
+
+#[test]
 fn moved_sbs_and_graph_reconnect_by_name_and_keep_the_new_paths_on_save() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -524,6 +561,45 @@ fn scoped_recovery_requires_a_unique_matching_graph_and_respects_the_original_re
 }
 
 #[test]
+fn reloading_a_caller_replaces_the_graphs_inside_a_linked_archive() {
+    let directory = tempfile::tempdir().unwrap();
+    let linked = directory.path().join("source.sbs");
+    let archive = directory.path().join("middle.mcraft");
+    let caller = directory.path().join("caller.sbs");
+    let (package, _) = source();
+    let mut setup = Session::new(package);
+    execute(&mut setup, "file.save", &json!({"path":linked})).unwrap();
+    let mut middle = Package::new("Middle");
+    middle.graphs.push(float_graph("Paint"));
+    let middle_id = open(&mut setup, &middle, archive.to_str().unwrap());
+    let id = execute(&mut setup, "graph.instance.add", &json!({"document":0, "graph":"Source"})).unwrap()["id"].clone();
+    execute(&mut setup, "graph.node.add", &json!({"def":"output","params":{"identifier":"color"},"connectFrom":{"node":id,"port":"color"}})).unwrap();
+    let mut files = formats::project::ProjectFiles::build(&setup.pkg, archive.to_str().unwrap(), true).unwrap();
+    let good = files.zip().unwrap();
+    let member = files.files.keys().find(|name| **name != files.entry).unwrap().clone();
+    let (mut wrong, _) = source();
+    wrong.graphs[0].name = "Other".into();
+    files.files.insert(member, materialcraft_engine::core::ResourceBytes::new(formats::sbs::write_sbs(&wrong).unwrap()));
+    std::fs::write(&archive, files.zip().unwrap()).unwrap();
+
+    let mut outer = Package::new("Caller");
+    outer.graphs.push(float_graph("Result"));
+    open(&mut setup, &outer, caller.to_str().unwrap());
+    execute(&mut setup, "graph.instance.add", &json!({"document":middle_id, "graph":"Paint"})).unwrap();
+    execute(&mut setup, "file.save", &json!({})).unwrap();
+    let mut session = Session::new(Package::new("Initial"));
+    file_cmds::open_file(&mut session, caller.to_str().unwrap()).unwrap();
+    let instance = session.graph().unwrap().instances().next().unwrap();
+    assert_eq!(std::path::Path::new(&instance.package), archive.canonicalize().unwrap());
+    let node = session.graph().unwrap().nodes[0].id;
+    assert!(session.cook().nodes[&node].error.is_some());
+    std::fs::write(&archive, good).unwrap();
+    execute(&mut session, "file.reload", &json!({})).unwrap();
+    assert!(session.load_warnings.is_empty());
+    assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
+}
+
+#[test]
 fn incomplete_archive_opens_with_a_warning_and_keeps_the_wired_instance_disconnected() {
     let (source, _) = source();
     let mut setup = Session::new(source);
@@ -544,7 +620,7 @@ fn incomplete_archive_opens_with_a_warning_and_keeps_the_wired_instance_disconne
     file_cmds::open_file(&mut cached, path.to_str().unwrap()).unwrap();
     assert!(cached.load_warnings.is_empty());
 
-    files.files.remove(&member);
+    let missing = files.files.remove(&member).unwrap();
     let mut session = Session::new(Package::new("Initial"));
     file_cmds::open_bytes_scoped(&mut session, &files.zip().unwrap(), "caller.mcraft", &|_| panic!("read outside the archive")).unwrap();
 
@@ -559,6 +635,13 @@ fn incomplete_archive_opens_with_a_warning_and_keeps_the_wired_instance_disconne
     let reload = execute(&mut cached, "file.reload", &json!({})).unwrap();
     assert!(!reload["warnings"].as_array().unwrap().is_empty());
     assert!(cached.cook().nodes[&instance].error.is_some(), "reload must discard obsolete archive members");
+    assert!(cached.path.is_none(), "a broken archive must not become an in-place save target");
+
+    files.files.insert(member, missing);
+    std::fs::write(&path, files.zip().unwrap()).unwrap();
+    execute(&mut cached, "file.reload", &json!({})).unwrap();
+    assert!(cached.load_warnings.is_empty());
+    assert_instance_color(&mut cached, instance, [0.25, 0.5, 0.75, 1.0]);
 }
 
 #[test]
