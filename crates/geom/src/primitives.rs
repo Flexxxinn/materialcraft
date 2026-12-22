@@ -167,6 +167,13 @@ const ROUNDED_BOX_STEP: f32 = 0.088;
 /// Fewest steps across half of a box's rounding
 const ROUNDING_HALF_STEPS: usize = 2;
 
+/// `steps + 1` even samples from `-half` to `half`. Every sample has an exact mirror image, so two
+/// faces that run along a shared edge in opposite directions get bit-identical vertices, which the
+/// relief then moves as one.
+fn even_samples(half: f32, steps: usize) -> impl Iterator<Item = f32> {
+    (0..=steps).map(move |i| half * (((2 * i) as f32 - steps as f32) / steps as f32))
+}
+
 /// Samples along one face axis of half extent `h`, from one edge to the other, as (offset in the
 /// face's plane, surface distance from the middle of the face). On a rounded box they are evenly
 /// spaced along the surface on the flat part and on each half rounding, so the flat part gets about as
@@ -174,7 +181,7 @@ const ROUNDING_HALF_STEPS: usize = 2;
 /// so their vertices meet.
 fn box_axis_samples(h: f32, bevel: f32) -> Vec<(f32, f32)> {
     if bevel <= 0.0 {
-        return (0..=CUBE_FACE_STEPS).map(|i| -h + 2.0 * h * i as f32 / CUBE_FACE_STEPS as f32).map(|x| (x, x)).collect();
+        return even_samples(h, CUBE_FACE_STEPS).map(|x| (x, x)).collect();
     }
 
     let inner = h - bevel;
@@ -189,7 +196,7 @@ fn box_axis_samples(h: f32, bevel: f32) -> Vec<(f32, f32)> {
     };
 
     let mut samples: Vec<(f32, f32)> = (1..=rounding_steps).rev().map(rounding).map(|(offset, surface)| (-offset, -surface)).collect();
-    samples.extend((0..=flat_steps).map(|i| -inner + 2.0 * inner * i as f32 / flat_steps as f32).map(|x| (x, x)));
+    samples.extend(even_samples(inner, flat_steps).map(|x| (x, x)));
     samples.extend((1..=rounding_steps).map(rounding));
     samples
 }
@@ -681,6 +688,28 @@ mod tests {
         let torus = texels(&torus(1.0, 0.35, 128, 48), 0);
         let stretch = by_area(torus.iter().map(|(area, stretch, _)| (*area, *stretch)).collect(), 0.5);
         assert!(stretch < 1.3, "torus texels stretched {stretch}");
+    }
+
+    /// The relief welds seam copies on a 0.1 mm grid: after subdividing, both faces at an edge of a
+    /// box still give their copies the same spot, so no edge stays open
+    #[test]
+    fn subdivided_box_faces_stay_joined_at_their_edges() {
+        for (name, mut mesh, splits) in [("rounded box", rounded_box(Vec3::ONE, 0.15), 2), ("cube", cube(1.0), 3)] {
+            for _ in 0..splits {
+                mesh = mesh.subdivided();
+            }
+
+            let spot = |i: u32| (mesh.positions[i as usize] * 1e4).round().as_ivec3().to_array();
+            let mut uses = std::collections::HashMap::new();
+            for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    let (from, to) = (spot(from), spot(to));
+                    *uses.entry((from.min(to), from.max(to))).or_insert(0usize) += 1;
+                }
+            }
+
+            assert!(uses.values().all(|&count| count == 2), "{name} has an open seam");
+        }
     }
 
     #[test]
