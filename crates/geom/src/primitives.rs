@@ -160,12 +160,10 @@ fn rounded_box_into(builder: &mut Builder, center: Vec3, half: Vec3, bevel: f32,
 
 /// Squares along each side of a cube face
 const CUBE_FACE_STEPS: usize = 12;
-/// Largest surface distance between neighbouring vertices of a rounded box: about 24 steps
-/// across a face of the rounded cube, which stays under a quarter of the default relief budget
-/// and so is subdivided twice there
-const ROUNDED_BOX_STEP: f32 = 0.088;
-/// Fewest steps across half of a box's rounding
-const ROUNDING_HALF_STEPS: usize = 2;
+/// The rounded cube has 36 flat intervals and six per half bevel. At the default relief
+/// budget each interval splits in two, keeping the smoother silhouette and dense flats.
+const ROUNDED_BOX_STEP: f32 = 0.048;
+const ROUNDING_HALF_STEPS: usize = 6;
 
 /// `steps + 1` even samples from `-half` to `half`. Every sample has an exact mirror image, so two
 /// faces that run along a shared edge in opposite directions get bit-identical vertices, which the
@@ -175,10 +173,9 @@ fn even_samples(half: f32, steps: usize) -> impl Iterator<Item = f32> {
 }
 
 /// Samples along one face axis of half extent `h`, from one edge to the other, as (offset in the
-/// face's plane, surface distance from the middle of the face). On a rounded box they are evenly
-/// spaced along the surface on the flat part and on each half rounding, so the flat part gets about as
-/// many vertices per unit as the roundings. Both faces at an edge sample its axis the same way,
-/// so their vertices meet.
+/// face's plane, surface distance from the middle of the face). Both faces at an edge sample its axis
+/// the same way so their vertices meet. The bevels need extra samples for the silhouette
+/// even when displacement is off.
 fn box_axis_samples(h: f32, bevel: f32) -> Vec<(f32, f32)> {
     if bevel <= 0.0 {
         return even_samples(h, CUBE_FACE_STEPS).map(|x| (x, x)).collect();
@@ -188,10 +185,10 @@ fn box_axis_samples(h: f32, bevel: f32) -> Vec<(f32, f32)> {
     let steps = |length: f32| (length / ROUNDED_BOX_STEP).ceil() as usize;
     let (flat_steps, rounding_steps) = (steps(2.0 * inner).max(1), steps(bevel * PI * 0.25).max(ROUNDING_HALF_STEPS));
 
-    // Even angles over the half rounding: the plane offset whose arc reaches that angle
+    // Sample the original bevel profile once and reflect it. The UV follows arc length.
     let rounding = |i: usize| {
-        let angle = i as f32 / rounding_steps as f32 * PI * 0.25;
-        let offset = if i == rounding_steps { h } else { inner + bevel * angle.tan() };
+        let offset = if i == rounding_steps { h } else { inner + bevel * i as f32 / rounding_steps as f32 };
+        let angle = ((offset - inner) / bevel).atan();
         (offset, inner + bevel * angle)
     };
 
@@ -305,9 +302,9 @@ pub fn torus(major: f32, minor: f32, segs: usize, sides: usize) -> Mesh {
     let repeats = (major / minor.max(f32::EPSILON)).round().max(1.0);
     b.grid(sides, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / sides as f32);
-        let phi = u * TAU + PI * 1.5;
-        let theta = v * TAU;
-        let dir = Vec3::new(phi.cos(), 0.0, -phi.sin());
+        // Close both rings at the first sample without wrapping the texture coordinates.
+        let dir = rim_direction(j, segs);
+        let theta = if i == sides { 0.0 } else { v * TAU };
         let n = dir * theta.cos() - Vec3::Y * theta.sin();
         (dir * major + n * minor, n, Vec2::new(u * repeats, v))
     });
@@ -602,6 +599,8 @@ mod tests {
             ("rounded_cube", 0),
             ("crate", 0),
             ("crate", 1),
+            ("crate", 2),
+            ("torus", 0),
             ("cylinder", 0),
             ("rounded_cylinder", 0),
             ("material_ball", 1),
@@ -724,6 +723,27 @@ mod tests {
         let torus = texels(&torus(1.0, 0.35, 128, 48), 0);
         let stretch = by_area(torus.iter().map(|(area, stretch, _)| (*area, *stretch)).collect(), 0.5);
         assert!(stretch < 1.3, "torus texels stretched {stretch}");
+    }
+
+    #[test]
+    fn rounded_cube_bevel_stays_within_a_pixel_of_the_arc_at_2k() {
+        let radius = 0.15;
+        let mesh = rounded_box(Vec3::ONE, radius);
+        let inner = 1.0 - radius;
+        let on_rim = |p: Vec3| p.x >= inner && p.y >= inner && p.z.abs() < inner;
+        let mut worst = 0.0_f32;
+        for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+            for (a, b) in [(a, b), (b, c), (c, a)] {
+                let (p, q) = (mesh.positions[a as usize], mesh.positions[b as usize]);
+                if on_rim(p) && on_rim(q) {
+                    let midpoint = (p + q) * 0.5;
+                    let distance = (midpoint.x - inner).hypot(midpoint.y - inner);
+                    worst = worst.max(radius - distance);
+                }
+            }
+        }
+        let pixel = 2.0 / 2048.0;
+        assert!(worst > 0.0 && worst < pixel, "bevel silhouette deviates by {} pixels", worst / pixel);
     }
 
     /// The relief welds seam copies on a 0.1 mm grid: after subdividing, both faces at an edge of a
