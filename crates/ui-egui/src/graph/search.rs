@@ -17,7 +17,11 @@ use craft_ui::{
     text::TextField,
 };
 use egui::{Pos2, Ui};
-use materialcraft_engine::{FunctionEdit, LibraryItem, core::NodeId};
+use materialcraft_engine::{
+    FunctionEdit, LibraryItem,
+    core::{Graph, NodeId, ValueType},
+    eval, nodes,
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -37,7 +41,13 @@ pub(crate) fn open(app: &mut MaterialCraftApp, editor: EditorTarget, at: Pos2, w
     if app.graph.search.as_ref().is_some_and(|search| search.editor == editor) {
         return;
     }
-    app.graph.search = Some(NodeSearch { at, text: String::new(), wire, editor, function: None });
+
+    let graphs = match (editor, &wire) {
+        (EditorTarget::Material, Some(wire)) => graph_candidates(app, wire),
+        _ => Vec::new(),
+    };
+    let graph_revision = (app.session.revision(), app.session.library_generation());
+    app.graph.search = Some(NodeSearch { at, text: String::new(), wire, editor, function: None, graphs, graph_revision });
 }
 
 /// Returns candidates whose label, id, and group contain every query word: the material graph's for `function` `None`,
@@ -64,7 +74,13 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
                     SearchPick::Graph { .. } | SearchPick::Function(_) => true,
                 });
             }
-            all.extend(graph_candidates(app, &words));
+            if let Some(search) = &app.graph.search {
+                for (hay, candidate) in &search.graphs {
+                    if words.iter().all(|word| hay.contains(word)) {
+                        all.push((candidate.label.clone(), candidate.clone()));
+                    }
+                }
+            }
         }
         Some(editor) => {
             let Some(target) = editor.command_target() else { return Vec::new() };
@@ -107,32 +123,57 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
     all.into_iter().map(|(_, candidate)| candidate).collect()
 }
 
-/// Graphs the material graph can instance: the library's, then the current package's other graphs.
-fn graph_candidates(app: &MaterialCraftApp, words: &[String]) -> Vec<(String, SearchCandidate)> {
-    let mut found = Vec::new();
-    let mut add = |package: Option<&str>, graph: &str, label: &str, group: &str| {
-        let hay = format!("{} {} {}", label.to_lowercase(), graph.to_lowercase(), group.to_lowercase());
-        if words.iter().all(|word| hay.contains(word)) {
-            let group = tr(group.rsplit('/').next().unwrap_or(group)).to_string();
-            let pick = SearchPick::Graph { package: package.map(str::to_string), graph: graph.to_string() };
-            found.push((label.to_string(), SearchCandidate { label: label.to_string(), group, pick }));
+/// Match image and value ports as graph.connect does. Dots and output nodes also accept values.
+fn graph_candidates(app: &MaterialCraftApp, wire: &SearchWire) -> Vec<(String, SearchCandidate)> {
+    let Ok(current) = app.session.graph() else { return Vec::new() };
+    let (value_type, accepts_any) = match wire {
+        SearchWire::From((node, port)) => {
+            let Ok(kind) = nodes::output_port_value_type(current, *node, port) else { return Vec::new() };
+            (kind, false)
         }
+        SearchWire::To((node, port)) => {
+            let Ok(target) = current.node(*node) else { return Vec::new() };
+            let (inputs, _) = eval::ports(&app.session.pkg, current, target);
+            let Some(input) = inputs.iter().find(|input| &input.id == port) else { return Vec::new() };
+            (input.value_type, input.value_type.is_none() && matches!(target.def.as_str(), "dot" | "output"))
+        }
+    };
+
+    let mut found = Vec::new();
+    let mut add = |package: Option<&str>, graph: &Graph, label: &str, group: &str| {
+        let (inputs, outputs) = nodes::graph_interface::graph_ports(graph);
+        if outputs.is_empty() {
+            return;
+        }
+
+        let ports = match wire {
+            SearchWire::From(_) => inputs,
+            SearchWire::To(_) => outputs,
+        };
+        let Some(port) = ports.into_iter().find(|port| accepts_any || ValueType::from_code(port.type_code) == value_type) else { return };
+        let graph = graph.sbs_path();
+        let hay = format!("{} {} {}", label.to_lowercase(), graph.to_lowercase(), group.to_lowercase());
+        let group = tr(group.rsplit('/').next().unwrap_or(group)).to_string();
+        let pick = SearchPick::Graph { package: package.map(str::to_string), graph, port: port.identifier };
+        found.push((hay, SearchCandidate { label: label.to_string(), group, pick }));
     };
 
     // The same graph may sit in two library categories
     let mut seen = BTreeSet::new();
-    for entry in app.session.library_entries().iter() {
+    let entries = app.session.library_entries();
+    for entry in entries.iter() {
         if let LibraryItem::Instance { package, graph } = &entry.item
             && entry.missing.is_none()
-            && seen.insert((package.clone(), graph.clone()))
+            && seen.insert((package, graph))
+            && let Some((_, source)) = app.session.pkg.dependencies.get(package).and_then(|source| source.graph_by_name(graph))
         {
-            add(Some(package), graph, &entry.label, &entry.category);
+            add(Some(package), source, &entry.label, &entry.category);
         }
     }
 
     for (index, graph) in app.session.pkg.graphs.iter().enumerate() {
-        if index != app.session.graph && graph.function.is_none() && graph.nodes.iter().any(|node| node.def == "output") {
-            add(None, &graph.sbs_path(), graph.display_name(), "Current package");
+        if index != app.session.graph && graph.function.is_none() {
+            add(None, graph, graph.display_name(), "Current package");
         }
     }
 
@@ -179,6 +220,13 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, mut editor: SearchEd
     }
 
     let Some(search) = app.graph.search.as_ref().filter(|search| search.editor == target) else { return };
+
+    // An edit or library reload can invalidate both the dragged pin and the matching ports
+    if target == EditorTarget::Material && search.wire.is_some() && search.graph_revision != (app.session.revision(), app.session.library_generation()) {
+        app.graph.search = None;
+        return;
+    }
+
     let at = view.to_screen(Point::new(f64::from(search.at.x), f64::from(search.at.y)));
     let mut open = true;
     let mut text = search.text.clone();
@@ -281,7 +329,8 @@ fn pick_candidate(app: &mut MaterialCraftApp, editor: &mut SearchEditor<'_>, sea
                 app.run("graph.connect", json!({"from": id, "fromPort": output, "to": to.0, "toPort": port}));
             }
         }
-        (SearchEditor::Material, SearchPick::Graph { package, graph }) => {
+        (SearchEditor::Material, SearchPick::Graph { package, graph, port }) => {
+            let Some(wire) = &search.wire else { return };
             let mut params = json!({"graph": graph, "at": [search.at.x, search.at.y - 20.0]});
             match package {
                 Some(package) => params["package"] = json!(package),
@@ -289,17 +338,11 @@ fn pick_candidate(app: &mut MaterialCraftApp, editor: &mut SearchEditor<'_>, sea
             }
             let Some(id) = app.run("graph.instance.add", params).and_then(|result| result.get("id").and_then(Value::as_u64)) else { return };
 
-            match &search.wire {
-                Some(SearchWire::From((node, port))) => {
-                    app.run("graph.connect", json!({"from": node.0, "fromPort": port, "to": id}));
-                }
-                Some(SearchWire::To((to, port))) => {
-                    if let Some(output) = app.session.output_ports(NodeId(id)).first().cloned() {
-                        app.run("graph.connect", json!({"from": id, "fromPort": output, "to": to.0, "toPort": port}));
-                    }
-                }
-                None => {}
-            }
+            let connection = match wire {
+                SearchWire::From((from, output)) => json!({"from": from.0, "fromPort": output, "to": id, "toPort": port}),
+                SearchWire::To((to, input)) => json!({"from": id, "fromPort": port, "to": to.0, "toPort": input}),
+            };
+            app.run("graph.connect", connection);
         }
         (SearchEditor::Function(editor), SearchPick::Function(entry)) => {
             let before = editor.selection.clone();

@@ -259,7 +259,7 @@ fn another_function_in_the_editor_drops_the_open_search() {
     assert!(search(&frames).is_none(), "the search, whose wire names the first function's node, is gone");
 }
 
-/// Library graphs, not only built-in nodes, can be searched for and placed on a material graph
+/// A drop from an output offers library filters and connects the selected row
 #[test]
 fn material_search_places_a_library_graph_and_wires_it() {
     let mut frames = Frames::new(new_session());
@@ -269,21 +269,86 @@ fn material_search_places_a_library_graph_and_wires_it() {
         frames.run(Vec::new(), Modifiers::NONE);
     }
 
-    crate::graph::search::open(
-        &mut frames.app,
-        crate::graph::editor_target::EditorTarget::Material,
-        Pos2::new(300.0, 0.0),
-        Some(SearchWire::From((NodeId(source), "output".into()))),
-    );
-    frames.app.graph.search.as_mut().unwrap().text = "rgba split".into();
+    let from = frames.app.graph.ports.iter().find(|pin| pin.node == NodeId(source) && pin.output).unwrap().pos;
+    let drop = empty(&frames);
+    drag(&mut frames, from, drop);
+    assert_eq!(search(&frames).unwrap().wire, Some(SearchWire::From((NodeId(source), "output".into()))));
+    frames.run(vec![Event::Text("rgba split".into())], Modifiers::NONE);
+    frames.run(Vec::new(), Modifiers::NONE);
     let rows = candidates(&frames.app, None, "rgba split");
     assert!(matches!(rows.first().map(|row| &row.pick), Some(SearchPick::Graph { .. })), "{rows:?}");
+    frames.rect_of(egui::accesskit::Role::ListItem, &rows[0].label);
 
-    frames.run(Vec::new(), Modifiers::NONE);
     frames.run(vec![press(Key::Enter)], Modifiers::NONE);
     frames.run(vec![release(Key::Enter)], Modifiers::NONE);
 
     let graph = frames.app.session.graph().unwrap();
     let added = graph.nodes.iter().find(|node| node.def == "graph_instance").expect("the library graph was added");
+    assert!(added.instance.as_ref().unwrap().package.starts_with("sbs://"));
     assert!(graph.connections.iter().any(|wire| wire.from == NodeId(source) && wire.to == added.id), "the dragged wire connects");
+}
+
+fn material_canvas_with_generator() -> (Frames, NodeId) {
+    let mut session = new_session();
+    let mut generator = materialcraft_engine::core::Graph::new("LocalGenerator");
+
+    // A reverse drag from an image input must skip the first, scalar output
+    let scalar = generator.add_node("value_processor", [0.0; 2]);
+    let number = generator.add_node("output", [210.0, 0.0]);
+    generator.node_mut(number).unwrap().params.insert("identifier".into(), Value::Text("number".into()));
+    generator.connect(scalar, "output", number, "input").unwrap();
+    let image = generator.add_node("output", [210.0, 210.0]);
+    generator.node_mut(image).unwrap().params.insert("identifier".into(), Value::Text("image".into()));
+
+    session.pkg.graphs.push(generator);
+    let node = session.graph_mut().unwrap().add_node("blend", [0.0; 2]);
+    let mut frames = Frames::new(session);
+    frames.app.ui.frame_all = true;
+    frames.run(Vec::new(), Modifiers::NONE);
+    (frames, node)
+}
+
+#[test]
+fn material_space_search_keeps_the_builtin_catalog() {
+    let (mut frames, _) = material_canvas_with_generator();
+    frames.click(empty(&frames), Modifiers::NONE);
+    frames.run(vec![press(Key::Space)], Modifiers::NONE);
+    frames.run(vec![release(Key::Space)], Modifiers::NONE);
+
+    assert_eq!(search(&frames).unwrap().wire, None);
+    let rows = candidates(&frames.app, None, "");
+    assert!(rows.iter().any(|row| matches!(row.pick, SearchPick::Definition("blend"))));
+    assert!(!rows.iter().any(|row| matches!(row.pick, SearchPick::Graph { .. })));
+}
+
+#[test]
+fn material_wire_from_output_excludes_graphs_without_inputs() {
+    let (mut frames, node) = material_canvas_with_generator();
+    let from = frames.app.graph.ports.iter().find(|pin| pin.node == node && pin.output).unwrap().pos;
+    let drop = empty(&frames);
+    drag(&mut frames, from, drop);
+    assert!(matches!(search(&frames).unwrap().wire, Some(SearchWire::From(_))));
+
+    assert!(candidates(&frames.app, None, "LocalGenerator").is_empty());
+    frames.run(vec![press(Key::Escape)], Modifiers::NONE);
+    assert!(search(&frames).is_none());
+    assert!(frames.app.session.history().is_empty());
+}
+
+#[test]
+fn material_wire_from_input_connects_a_current_package_generator() {
+    let (mut frames, node) = material_canvas_with_generator();
+    let input = frames.app.graph.ports.iter().find(|pin| pin.node == node && !pin.output).unwrap().clone();
+    let drop = empty(&frames);
+    drag(&mut frames, input.pos, drop);
+    assert_eq!(search(&frames).unwrap().wire, Some(SearchWire::To((node, input.port.clone()))));
+
+    choose(&mut frames, "LocalGenerator");
+
+    let graph = frames.app.session.graph().unwrap();
+    let wire = graph.input_of(node, &input.port).expect("the new graph feeds the dragged input");
+    let instance = graph.node(wire.from).unwrap().instance.as_ref().unwrap();
+    assert_eq!(wire.from_port, "image");
+    assert_eq!(instance.graph, "LocalGenerator");
+    assert!(instance.package.is_empty());
 }
