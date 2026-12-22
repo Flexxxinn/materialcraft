@@ -386,7 +386,7 @@ mod tests {
         let budget = relief_triangles(&View3d::default());
         let longest_edge = |id: &str, flats_only: bool| {
             let base = builtin_mesh(id);
-            let relief = ReliefMesh::new(&base, subdivision_steps(&base, budget));
+            let relief = ReliefMesh::new(&base, subdivision_factor(&base, budget));
             let mesh = &relief.mesh;
             let flat = |corners: &&[u32; 3]| corners.iter().all(|&i| mesh.normals[i as usize].abs().max_element() > 0.9999);
             mesh.indices
