@@ -355,7 +355,8 @@ fn vertical_toolbar_controls_update_the_scene_and_open_their_panels() {
         h.run_steps(2);
         factors.push(view(&h).tessellation);
     }
-    assert!(factors.windows(2).all(|pair| pair[1] > pair[0]), "{factors:?}");
+    let next = |pair: &[f32]| View3d::TESSELLATIONS.windows(2).any(|step| pair == [step[0] as f32, step[1] as f32]);
+    assert!(factors.windows(2).all(next), "{factors:?}");
     h.key_press(Key::Escape);
     h.run_steps(2);
 
