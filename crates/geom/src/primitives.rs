@@ -201,6 +201,13 @@ fn box_axis_samples(h: f32, bevel: f32) -> Vec<(f32, f32)> {
     samples
 }
 
+/// The side and both caps must use identical rim positions across their UV seams.
+/// The side has one extra sample where the texture wraps to the start
+fn rim_direction(column: usize, segments: usize) -> Vec3 {
+    let angle = (column % segments) as f32 / segments as f32 * TAU + PI * 1.5;
+    Vec3::new(angle.cos(), 0.0, -angle.sin())
+}
+
 /// Surface of revolution of a profile `(radius, y)` listed top → bottom, mapped into `uv_rect`
 /// (u around, v down the profile by arc length).
 fn lathe_into(builder: &mut Builder, center: Vec3, profile: &[(f32, f32)], segments: usize, uv_rect: UvRect) {
@@ -226,8 +233,7 @@ fn lathe_into(builder: &mut Builder, center: Vec3, profile: &[(f32, f32)], segme
         let profile_normal = Vec2::new(-tangent.y, tangent.x);
 
         let u = j as f32 / segments as f32;
-        let phi = u * TAU + PI * 1.5;
-        let direction = Vec3::new(phi.cos(), 0.0, -phi.sin());
+        let direction = rim_direction(j, segments);
         let position = center + direction * radius + Vec3::Y * y;
         let normal = direction * profile_normal.x + Vec3::Y * profile_normal.y;
 
@@ -266,12 +272,11 @@ fn disk_into(b: &mut Builder, center: Vec3, radius: f32, up: bool, segs: usize, 
     let c = b.vert(center, n, r.map(0.5, 0.5));
     let first = b.p.len() as u32;
     for j in 0..segs {
-        // Match the lathe's first vertex and clockwise path around the rim
-        let a = PI * 0.5 - j as f32 / segs as f32 * TAU;
-        let (x, z) = (a.cos(), a.sin());
+        let direction = rim_direction(j, segs);
+        let (x, z) = (direction.x, direction.z);
         // Top view: +X right, +Z down the texture; bottom view mirrors X
         let uv = if up { r.map(0.5 + x * 0.5, 0.5 + z * 0.5) } else { r.map(0.5 + x * 0.5, 0.5 - z * 0.5) };
-        b.vert(center + Vec3::new(x, 0.0, z) * radius, n, uv);
+        b.vert(center + direction * radius, n, uv);
     }
     for j in 0..segs as u32 {
         let (a, bb) = (first + j, first + (j + 1) % segs as u32);
@@ -586,6 +591,37 @@ mod tests {
         }
         assert!(builtin("nope").is_none());
         assert_eq!(udim_plane().uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(0, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn boxes_and_capped_surfaces_close_across_texture_seams() {
+        // The crate body and lid are rounded boxes. The material ball stands on a capped pedestal
+        for (id, material) in [
+            ("inner_box", 0),
+            ("inner_box", 1),
+            ("rounded_cube", 0),
+            ("crate", 0),
+            ("crate", 1),
+            ("cylinder", 0),
+            ("rounded_cylinder", 0),
+            ("material_ball", 1),
+        ] {
+            let mesh = builtin(id).unwrap();
+            let point = |i: usize| mesh.positions[i].to_array().map(f32::to_bits);
+            let mut boundary = std::collections::HashSet::new();
+
+            // Each edge must meet a reversed edge, even when the faces use different UVs
+            for triangle in mesh.triangles_of(material) {
+                let [a, b, c] = mesh.tri(triangle).unwrap();
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    if !boundary.remove(&(point(to), point(from))) {
+                        assert!(boundary.insert((point(from), point(to))));
+                    }
+                }
+            }
+
+            assert!(boundary.is_empty(), "{id}/{material} has {} unmatched edges", boundary.len());
+        }
     }
 
     #[test]
