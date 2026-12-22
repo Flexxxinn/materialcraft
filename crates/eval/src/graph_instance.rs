@@ -83,6 +83,7 @@ pub(crate) async fn cook_instance<'a>(
     source_options.registry = Some(registry);
     source_options.resource_root = Some(root_resource);
     source_options.max_size = options.max_size;
+    source_options.preserve_preview_lookups = options.preserve_preview_lookups;
     source_options.cancel = options.cancel;
     source_options.depth = options.depth.saturating_add(1);
     source_options.only = Some(source_graph.nodes.iter().filter(|node| node.def == "output").map(|node| node.id).collect());
