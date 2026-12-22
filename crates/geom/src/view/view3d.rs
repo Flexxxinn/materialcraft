@@ -197,10 +197,10 @@ impl View3d {
         }
     }
 
-    /// The tessellation factor nearest `value` by ratio (3 gives 4, 1.4 gives 1); 1 for a value that is not a number
+    /// The tessellation factor nearest `value` by ratio (3 gives 4, 1.4 gives 1); 1 for a non-finite value
     pub fn nearest_tessellation(value: f32) -> f32 {
         let (coarsest, finest) = (View3d::TESSELLATIONS[0] as f32, View3d::TESSELLATIONS[View3d::TESSELLATIONS.len() - 1] as f32);
-        if value.is_nan() {
+        if !value.is_finite() {
             return coarsest;
         }
 

@@ -157,7 +157,9 @@ mod tests {
         assert_eq!(uv_repeats(&View3d { tiling: 2.0, uv_scale: [1.0, 3.0], ..view.clone() }), [2.0, 6.0]);
         assert_eq!(relief_triangles(&View3d { tessellation: 4.0, ..view.clone() }), VIEW_TRIANGLES);
         assert_eq!(relief_triangles(&View3d { tessellation: 1.0, ..view.clone() }), VIEW_TRIANGLES / 4);
-        assert_eq!(relief_triangles(&View3d { tessellation: f32::NAN, ..view.clone() }), relief_triangles(&view));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(relief_triangles(&View3d { tessellation: invalid, ..view.clone() }), relief_triangles(&view));
+        }
     }
 
     #[test]
