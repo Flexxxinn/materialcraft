@@ -53,7 +53,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
                     && modified
                     && let Some(path) = path
                 {
-                    session.discard_source_changes(&path);
+                    session.reload_closed_source(&path);
                 }
                 Ok(Value::Null)
             }

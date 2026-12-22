@@ -37,10 +37,12 @@ fn reload(session: &mut Session, parameters: &Value) -> Result<Value> {
     let linked = crate::file_cmds::linked_files(&path);
     let mut read = crate::file_cmds::read_package_bytes(&bytes, &path, &linked)?;
     let safe_path = read.warnings.is_empty().then_some(path.clone());
-    read.warnings.extend(session.load_file_links(&mut read.pkg));
+    let links = session.load_file_links(&mut read.pkg);
+    read.warnings.extend(links.warnings);
 
     crate::file_cmds::replace_package(session, read.pkg, safe_path);
     session.load_warnings = read.warnings;
+    session.local_link_advice = links.local;
     session.refresh_links();
     session.modified = false;
     Ok(json!({"path": session.path, "warnings": session.load_warnings}))
@@ -69,6 +71,7 @@ fn save_copy(session: &mut Session, parameters: &Value) -> Result<Value> {
     }
 
     let bytes = crate::file_cmds::write_package_at(session, &path)?;
+    session.record_saved_copy(&path);
     Ok(crate::file_cmds::save_result(session, &path, bytes))
 }
 

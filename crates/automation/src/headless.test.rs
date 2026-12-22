@@ -35,6 +35,98 @@ mod end_merge_tests {
     }
 
     #[test]
+    fn linked_header_advice_stays_local_when_an_agent_inspects_the_same_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = "caller.sbs";
+        let mut session = materialcraft_engine::new_session();
+        std::fs::write(directory.path().join(path), materialcraft_engine::formats::sbs::write_sbs(&session.pkg).unwrap()).unwrap();
+        session.path = Some(path.into());
+        session.load_warnings.push("ordinary warning".into());
+        session.local_link_advice.insert("source.sbs".into(), "local source.sbs advice".into());
+        let mut trusted = Headless::new(session, Filesystem::TrustedLocal);
+        assert_eq!(trusted.inspect()["package"]["warnings"], json!(["ordinary warning", "local source.sbs advice"]));
+
+        let workspace = crate::AuthorizedWorkspace::new(Some(directory.path()), None).unwrap();
+        let mut agent = Headless::confined(trusted.into_session(), workspace);
+        let report = agent.open(path).unwrap();
+        assert_eq!(report["package"]["warnings"], json!(["ordinary warning"]));
+        assert!(!report.to_string().contains("local source.sbs advice"));
+        let mut denied = Headless::new(agent.into_session(), Filesystem::Denied);
+        assert_eq!(denied.inspect()["package"]["warnings"], json!(["ordinary warning"]));
+    }
+
+    #[test]
+    fn saving_a_link_updates_only_its_callers_after_a_successful_headless_write() {
+        use materialcraft_engine::{file_cmds, formats::sbs};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("source.sbs");
+        let schema = sbs::output_format_version(None);
+        for confined in [false, true] {
+            let mut session = materialcraft_engine::new_session();
+            let xml = String::from_utf8(sbs::write_sbs(&session.pkg).unwrap()).unwrap().replacen(schema, "0.1.3", 1);
+            std::fs::write(&file, xml).unwrap();
+            let key = file.canonicalize().unwrap().to_string_lossy().into_owned();
+            session.local_link_advice.insert(key.clone(), "source advice".into());
+            session.local_link_advice.insert("other.sbs".into(), "other advice".into());
+            file_cmds::open_file(&mut session, &key).unwrap();
+            let mut denied = Headless::new(session, Filesystem::Denied);
+            assert!(denied.save(None).is_err());
+            assert_eq!(denied.session.pkg.format_version.as_deref(), Some("0.1.3"));
+
+            let mut writer = if confined {
+                let workspace = crate::AuthorizedWorkspace::new(Some(dir.path()), Some(dir.path())).unwrap();
+                Headless::confined(denied.into_session(), workspace)
+            } else {
+                Headless::new(denied.into_session(), Filesystem::TrustedLocal)
+            };
+            writer.save(confined.then_some("source.sbs")).unwrap();
+            let mut saved = writer.into_session();
+            assert_eq!(saved.pkg.format_version.as_deref(), Some(schema));
+            saved.activate_document(0).unwrap();
+            assert_eq!(saved.local_link_advice.len(), 1);
+            assert!(saved.local_link_advice.contains_key("other.sbs"));
+            assert_eq!(saved.pkg.dependencies[&key].format_version.as_deref(), Some(schema));
+        }
+    }
+
+    #[test]
+    fn confined_save_replaces_a_closed_links_contents_alongside_its_header() {
+        use materialcraft_engine::{core::Package, execute, file_cmds, formats::sbs};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.sbs");
+        let mut old = Package::new("Old");
+        old.format_version = Some("0.1.3".into());
+        old.graphs.push(materialcraft_engine::samples::template("pbr", "Old", 4).unwrap());
+        let bytes = String::from_utf8(sbs::write_sbs(&old).unwrap()).unwrap().replacen(sbs::output_format_version(None), "0.1.3", 1);
+        std::fs::write(&path, bytes).unwrap();
+        let key = path.canonicalize().unwrap().to_string_lossy().into_owned();
+        let mut session = materialcraft_engine::new_session();
+        file_cmds::open_file(&mut session, &key).unwrap();
+        let linked = session.document_id;
+        session.activate_document(0).unwrap();
+        execute(&mut session, "graph.instance.add", &json!({"document":linked, "graph":"Old"})).unwrap();
+        execute(&mut session, "package.close", &json!({"document":linked})).unwrap();
+        session.modified = false;
+        session.local_link_advice.insert(key.clone(), "source advice".into());
+        let mut replacement = Package::new("New");
+        replacement.graphs.push(materialcraft_engine::samples::template("pbr", "Replacement", 4).unwrap());
+        file_cmds::open_bytes(&mut session, &sbs::write_sbs(&replacement).unwrap(), None).unwrap();
+
+        let workspace = crate::AuthorizedWorkspace::new(None, Some(dir.path())).unwrap();
+        let mut writer = Headless::confined(session, workspace);
+        writer.save(Some("source.sbs")).unwrap();
+        let mut saved = writer.into_session();
+        let cached = &saved.package(0).unwrap().dependencies[&key];
+        assert_eq!(cached.graphs[0].name, "Replacement");
+        assert_eq!(cached.format_version.as_deref(), Some(sbs::output_format_version(None)));
+        saved.activate_document(0).unwrap();
+        assert!(saved.modified);
+        assert!(saved.local_link_advice.is_empty());
+    }
+
+    #[test]
     fn headless_png_renders_the_material_assigned_to_a_mesh_group() {
         let session = materialcraft_engine::new_session();
         let mut headless = Headless::new(session, Filesystem::Denied);

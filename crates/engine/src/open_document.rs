@@ -16,6 +16,7 @@ pub struct OpenDocument {
     view3d: View3d,
     material_preview: MaterialPreview,
     load_warnings: Vec<String>,
+    pub(crate) local_link_advice: std::collections::BTreeMap<String, String>,
     clipboard: Option<Clip>,
     embedded_clipboard: Option<EmbeddedClipboard>,
     pub(crate) history: crate::document_history::DocumentHistory,
@@ -36,6 +37,11 @@ impl OpenDocument {
             dirty: true,
             cook_epoch: 0,
         }
+    }
+
+    fn restore_history(&mut self, mut snapshot: Snapshot) {
+        snapshot.pkg.format_version = self.pkg.format_version.take();
+        self.restore(snapshot);
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
@@ -65,7 +71,7 @@ impl OpenDocument {
     /// Rolls back the gesture still open on this document; false when none is.
     pub(crate) fn cancel_edit(&mut self) -> bool {
         let Some(snapshot) = self.history.cancel() else { return false };
-        self.restore(snapshot);
+        self.restore_history(snapshot);
         true
     }
 
@@ -76,7 +82,7 @@ impl OpenDocument {
 
         let snapshot = self.history.undo(self.snapshot(""), limit)?;
         let label = snapshot.label.clone();
-        self.restore(snapshot);
+        self.restore_history(snapshot);
         Some(label)
     }
 
@@ -87,7 +93,7 @@ impl OpenDocument {
 
         let snapshot = self.history.redo(self.snapshot(""), limit)?;
         let label = snapshot.label.clone();
-        self.restore(snapshot);
+        self.restore_history(snapshot);
         Some(label)
     }
 
@@ -107,6 +113,7 @@ impl OpenDocument {
             view2d: View2d::default(),
             view3d,
             load_warnings: Vec::new(),
+            local_link_advice: Default::default(),
             clipboard: None,
             embedded_clipboard: None,
             history: Default::default(),
@@ -134,6 +141,7 @@ impl OpenDocument {
             view3d,
             material_preview,
             load_warnings,
+            local_link_advice,
             clipboard,
             embedded_clipboard,
             history

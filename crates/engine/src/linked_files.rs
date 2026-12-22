@@ -1,6 +1,9 @@
 use crate::document_path;
 use materialcraft_core::Package;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(crate) fn normalize_references(package: &mut Package, path: &str) {
     for resource in &mut package.resources {
@@ -20,8 +23,23 @@ pub(crate) fn normalize_references(package: &mut Package, path: &str) {
     }
 }
 
+/// Keep path-bearing header advice out of the shared inspection and log
+#[derive(Debug, Default)]
+pub(crate) struct LinkWarnings {
+    pub warnings: Vec<String>,
+    pub local: BTreeMap<String, String>,
+}
+
+impl LinkWarnings {
+    fn check_header(&mut self, path: &str, source: &Package) {
+        if let Some(message) = header_warning(path, source) {
+            self.local.insert(path.to_owned(), message);
+        }
+    }
+}
+
 impl crate::Session {
-    pub(crate) fn load_file_links(&mut self, package: &mut Package) -> Vec<String> {
+    pub(crate) fn load_file_links(&mut self, package: &mut Package) -> LinkWarnings {
         for (path, source) in &self.pkg.dependencies {
             package.dependencies.entry(path.clone()).or_insert_with(|| source.clone());
         }
@@ -29,11 +47,69 @@ impl crate::Session {
         self.load_sources(package, pending)
     }
 
-    fn load_sources(&mut self, package: &mut Package, pending: Vec<String>) -> Vec<String> {
+    fn load_sources(&mut self, package: &mut Package, pending: Vec<String>) -> LinkWarnings {
         read_references(package, pending, |uri, source| {
             // Track loaded catalog sources without claiming caller-provided snapshots
             self.library_sources.insert(uri.to_owned(), Arc::clone(source));
         })
+    }
+
+    /// Record a successful save at its resolved destination. Confined callers must
+    /// not trigger catalog reads or use the workspace-relative name as a cache key.
+    pub fn record_saved_header(&mut self, path: &str) {
+        self.update_saved_header(path);
+        self.record_saved_copy(path);
+    }
+
+    fn update_saved_header(&mut self, path: &str) {
+        if let Some((_, schema)) = release_header(path, &self.pkg) {
+            self.pkg.format_version = Some(schema.to_owned());
+        }
+    }
+
+    /// Publish the package we just wrote. A second read can fail even after a successful write.
+    fn replace_saved_link(&mut self, path: &str) -> BTreeSet<String> {
+        let mut changed = BTreeSet::new();
+        if let Some(previous) = self.linked_sources.get_mut(path) {
+            let mut source = self.pkg.clone();
+            source.dependencies.clear();
+            if !crate::file_cmds::is_mcraft(path) {
+                source.format_version = Some(materialcraft_formats::sbs::output_format_version(source.format_version.as_deref()).to_owned());
+            }
+            if previous.graphs != source.graphs || previous.resources != source.resources || previous.name != source.name {
+                changed.insert(path.to_owned());
+            }
+            *previous = Arc::new(source);
+        }
+        changed
+    }
+
+    pub(crate) fn record_saved_copy(&mut self, path: &str) {
+        if self.linked_sources.contains_key(path) {
+            let modified = self.modified;
+            let changed = self.replace_saved_link(path);
+            self.refresh_links_from(changed);
+            // The source may itself depend on the copy. Invalidate its cook without changing its saved state.
+            self.modified = modified;
+            self.library_installed();
+        }
+        self.refresh_link_advice(path);
+    }
+
+    fn refresh_link_advice(&mut self, path: &str) {
+        use crate::linked_packages::reachable;
+        let refresh = |package: &Package, advice: &mut BTreeMap<String, String>| {
+            advice.remove(path);
+            if reachable(package, &self.linked_sources).any(|file| file == path) {
+                *advice = reachable(package, &self.linked_sources)
+                    .filter_map(|file| header_warning(file, self.linked_sources.get(file)?).map(|message| (file.to_owned(), message)))
+                    .collect();
+            }
+        };
+        refresh(&self.pkg, &mut self.local_link_advice);
+        for document in self.documents.values_mut() {
+            refresh(&document.pkg, &mut document.local_link_advice);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -41,8 +117,9 @@ impl crate::Session {
         use materialcraft_formats::sbs::library;
         use std::path::Path;
 
+        self.update_saved_header(path);
         let file = Path::new(path);
-        let mut changed = BTreeSet::new();
+        let mut changed = self.replace_saved_link(path);
         if let Ok(root) = library::root().canonicalize()
             && file.starts_with(&root)
         {
@@ -72,7 +149,7 @@ impl crate::Session {
                 }
 
                 // Keep relative links anchored to the alias's own directory
-                for warning in self.load_sources(&mut registry, aliases.clone()) {
+                for warning in self.load_sources(&mut registry, aliases.clone()).warnings {
                     self.warn(warning);
                 }
 
@@ -94,9 +171,12 @@ impl crate::Session {
         }
 
         self.refresh_links_from(changed);
+        self.refresh_link_advice(path);
     }
 
-    pub(crate) fn discard_source_changes(&mut self, path: &str) {
+    /// A discarded document can change the entire chain of links below it.
+    pub(crate) fn reload_closed_source(&mut self, path: &str) {
+        let changed = BTreeSet::from([path.to_string()]);
         self.linked_sources.remove(path);
         self.pkg.dependencies.remove(path);
         for document in self.documents.values_mut() {
@@ -105,20 +185,20 @@ impl crate::Session {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut package = self.pkg.clone();
-
-            // Include inactive dependents so closing a source also refreshes their references
-            package.graphs.extend(self.documents.values().flat_map(|document| document.pkg.graphs.iter().cloned()));
-            package.dependencies = self.linked_sources.clone();
-            let pending = references(&package);
-            for warning in self.load_sources(&mut package, pending) {
-                self.warn(warning);
+            use crate::linked_packages::reachable;
+            // Only the affected source and its new dependencies need disk reads.
+            if self.open_packages().into_iter().any(|(_, package, _, _)| reachable(package, &self.linked_sources).any(|file| file == path)) {
+                let mut package = Package { dependencies: self.linked_sources.clone(), ..Default::default() };
+                let report = self.load_sources(&mut package, vec![path.to_owned()]);
+                for warning in report.warnings {
+                    self.warn(warning);
+                }
+                self.linked_sources.extend(package.dependencies);
             }
-
-            self.linked_sources.extend(package.dependencies);
         }
 
-        self.refresh_links_from(BTreeSet::from([path.to_string()]));
+        self.refresh_links_from(changed);
+        self.refresh_link_advice(path);
         self.library_installed();
     }
 }
@@ -138,10 +218,10 @@ fn references(package: &Package) -> Vec<String> {
 /// Seed the registry with already parsed library packages before traversing dependencies. The
 /// registry stays flat so shared dependencies are parsed once and cannot form Arc ownership cycles.
 pub(crate) fn load_references(package: &mut Package, pending: Vec<String>) -> Vec<String> {
-    resolve(package, pending, &load_file)
+    resolve(package, pending, &load_file).warnings
 }
 
-pub(crate) fn load_scoped(package: &mut Package, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
+pub(crate) fn load_scoped(package: &mut Package, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> LinkWarnings {
     resolve(package, references(package), &|path| {
         if path.starts_with("sbs://") {
             return load_file(path);
@@ -167,12 +247,33 @@ fn load_file(path: &str) -> Result<materialcraft_formats::sbs::SbsRead, String> 
 
 const MAX_DEPENDENCY_READS: usize = 4096;
 
-fn resolve(package: &mut Package, pending: Vec<String>, read: &dyn Fn(&str) -> Result<materialcraft_formats::sbs::SbsRead, String>) -> Vec<String> {
+fn resolve(package: &mut Package, pending: Vec<String>, read: &dyn Fn(&str) -> Result<materialcraft_formats::sbs::SbsRead, String>) -> LinkWarnings {
     resolve_with_catalog(package, pending, read, |_, _| {})
 }
 
-fn read_references(package: &mut Package, pending: Vec<String>, catalog_read: impl FnMut(&str, &Arc<Package>)) -> Vec<String> {
+fn read_references(package: &mut Package, pending: Vec<String>, catalog_read: impl FnMut(&str, &Arc<Package>)) -> LinkWarnings {
     resolve_with_catalog(package, pending, &load_file, catalog_read)
+}
+
+/// Report the loaded snapshot without probing the filesystem or suggesting edits to library aliases
+fn release_header<'a>(path: &str, source: &'a Package) -> Option<(&'a str, &'a str)> {
+    let version = source.format_version.as_deref()?;
+    let (_, extension) = path.rsplit_once('.')?;
+    if path.contains("://") || !extension.eq_ignore_ascii_case(materialcraft_formats::sbs::SBS_EXT) || version.trim().is_empty() {
+        return None;
+    }
+
+    let schema = materialcraft_formats::sbs::output_format_version(Some(version));
+    (schema != version).then_some((version, schema))
+}
+
+fn header_warning(path: &str, source: &Package) -> Option<String> {
+    let (version, schema) = release_header(path, source)?;
+    Some(format!(
+        "Linked SBS `{path}` loaded with formatVersion {version}. Saving the caller leaves it unchanged. \
+         To write schema {schema}, back up the linked file and check for import warnings before saving it separately. \
+         For protected files, save a writable copy and relink the caller."
+    ))
 }
 
 fn resolve_with_catalog(
@@ -180,9 +281,9 @@ fn resolve_with_catalog(
     mut pending: Vec<String>,
     read: &dyn Fn(&str) -> Result<materialcraft_formats::sbs::SbsRead, String>,
     mut catalog_read: impl FnMut(&str, &Arc<Package>),
-) -> Vec<String> {
+) -> LinkWarnings {
     let mut visited = BTreeSet::new();
-    let mut warnings = Vec::new();
+    let mut report = LinkWarnings::default();
     let mut read_attempts = 0;
     while let Some(path) = pending.pop() {
         if !visited.insert(path.clone()) {
@@ -190,20 +291,21 @@ fn resolve_with_catalog(
         }
 
         if let Some(source) = package.dependencies.get(&path) {
+            report.check_header(&path, source);
             pending.extend(references(source));
             continue;
         }
 
         // Cached snapshots only need traversal, while failed reads still spend the allowance
         if read_attempts == MAX_DEPENDENCY_READS {
-            warnings.push("linked material exceeds the package dependency read limit".into());
+            report.warnings.push("linked material exceeds the package dependency read limit".into());
             break;
         }
 
         read_attempts += 1;
         match read(&path) {
             Ok(read) => {
-                warnings.extend(read.warnings);
+                report.warnings.extend(read.warnings);
                 let source = read.pkg;
                 let catalog_source = path.starts_with("sbs://");
                 for (name, dependency) in &source.dependencies {
@@ -215,6 +317,7 @@ fn resolve_with_catalog(
                     }
                 }
 
+                report.check_header(&path, &source);
                 pending.extend(references(&source));
                 let source = Arc::new(source);
                 if catalog_source {
@@ -222,17 +325,51 @@ fn resolve_with_catalog(
                 }
                 package.dependencies.insert(path, source);
             }
-            Err(error) => warnings.push(format!("Could not resolve {path}: {error}")),
+            Err(error) => report.warnings.push(format!("Could not resolve {path}: {error}")),
         }
     }
 
-    warnings
+    report
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{cell::Cell, sync::Arc};
+
+    #[test]
+    fn header_advice_follows_the_writers_format_rule() {
+        let mut source = Package::new("Source");
+        for version in [None, Some(""), Some("  "), Some("1.1.0.202401"), Some("1.2.3.4"), Some("a.b.c")] {
+            source.format_version = version.map(String::from);
+            assert!(header_warning("source.sbs", &source).is_none(), "{version:?}");
+        }
+        source.format_version = Some("99.0.0".into());
+        assert!(header_warning("source.sbs", &source).unwrap().contains("99.0.0"));
+    }
+
+    #[test]
+    fn cached_legacy_links_warn_once_without_reading_unrelated_sources() {
+        let mut root = Package::new("Caller");
+        let mut old = Package::new("Old");
+        old.format_version = Some("0.1.3".into());
+        let old = Arc::new(old);
+        for path in ["linked.SBS", "unrelated.sbs", "mcraft://archive/member.sbs", "sbs://library.sbs", "bundle.mcraft"] {
+            root.dependencies.insert(path.into(), Arc::clone(&old));
+        }
+        let pending = vec!["linked.SBS".into(), "mcraft://archive/member.sbs".into(), "linked.SBS".into(), "sbs://library.sbs".into(), "bundle.mcraft".into()];
+        let reads = Cell::new(0);
+
+        let report = resolve(&mut root, pending, &|_| {
+            reads.set(reads.get() + 1);
+            Err("unavailable".into())
+        });
+
+        assert_eq!(reads.get(), 0);
+        assert!(report.warnings.is_empty());
+        assert_eq!(report.local.len(), 1, "{report:?}");
+        assert!(report.local["linked.SBS"].contains("linked.SBS"));
+    }
 
     #[test]
     fn cached_paths_do_not_spend_the_new_dependency_read_budget() {
@@ -248,12 +385,12 @@ mod tests {
                 pending.reverse();
             }
             let calls = Cell::new(0);
-            let warnings = resolve(&mut package, pending, &|path| {
+            let report = resolve(&mut package, pending, &|path| {
                 calls.set(calls.get() + 1);
                 assert_eq!(path, "new");
                 Ok(materialcraft_formats::sbs::SbsRead { pkg: Package::new(path), warnings: vec![] })
             });
-            assert!(warnings.is_empty(), "{warnings:?}");
+            assert!(report.warnings.is_empty() && report.local.is_empty(), "{report:?}");
             assert_eq!(calls.get(), 1);
             assert!(package.dependencies.contains_key("new"));
         }
@@ -263,11 +400,11 @@ mod tests {
     fn failed_new_reads_still_spend_the_budget_and_duplicates_do_not() {
         let calls = Cell::new(0);
         let pending = (0..=MAX_DEPENDENCY_READS).flat_map(|i| [format!("missing{i}"), format!("missing{i}")]).collect();
-        let warnings = resolve(&mut Package::new("root"), pending, &|_| {
+        let report = resolve(&mut Package::new("root"), pending, &|_| {
             calls.set(calls.get() + 1);
             Err("missing".into())
         });
         assert_eq!(calls.get(), MAX_DEPENDENCY_READS);
-        assert!(warnings.last().unwrap().contains("dependency read limit"));
+        assert!(report.warnings.last().unwrap().contains("dependency read limit"));
     }
 }

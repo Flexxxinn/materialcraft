@@ -95,6 +95,8 @@ pub struct Session {
     pub log: Vec<String>,
     /// What the last opened SBS package held that MaterialCraft couldn't read; empty after a clean open.
     pub load_warnings: Vec<String>,
+    /// Linked file advice for the local Console and trusted CLI only, never shared inspection
+    pub local_link_advice: BTreeMap<String, String>,
     pub clipboard: Option<Clip>,
     pub embedded_clipboard: Option<crate::EmbeddedClipboard>,
     pub explorer_clipboard: Option<crate::ExplorerClipboard>,
@@ -223,6 +225,7 @@ impl Session {
             modified: false,
             log: Vec::new(),
             load_warnings: Vec::new(),
+            local_link_advice: BTreeMap::new(),
             clipboard: None,
             embedded_clipboard: None,
             explorer_clipboard: None,
@@ -390,6 +393,12 @@ impl Session {
         }
     }
 
+    fn restore_history(&mut self, mut s: Snapshot) {
+        // A history step can predate a save. A failed edit must restore its snapshot exactly.
+        s.pkg.format_version = self.pkg.format_version.take();
+        self.restore(s);
+    }
+
     fn restore(&mut self, s: Snapshot) {
         self.pkg = s.pkg;
         self.graph = s.graph.min(self.pkg.graphs.len().saturating_sub(1));
@@ -441,7 +450,7 @@ impl Session {
         let s = self.history.undo(self.snapshot(""), self.history_prefs.undo_limit as usize)?;
         let label = s.label.clone();
         self.reset_changed_sampling(&s.pkg);
-        self.restore(s);
+        self.restore_history(s);
         self.finish_edit();
         self.dirty = true;
         self.refresh_links();
@@ -458,7 +467,7 @@ impl Session {
         let mut cancelled = false;
         if let Some(snapshot) = self.history.cancel() {
             self.reset_changed_sampling(&snapshot.pkg);
-            self.restore(snapshot);
+            self.restore_history(snapshot);
             self.dirty = true;
             cancelled = true;
         }
@@ -480,7 +489,7 @@ impl Session {
         let s = self.history.redo(self.snapshot(""), self.history_prefs.undo_limit as usize)?;
         let label = s.label.clone();
         self.reset_changed_sampling(&s.pkg);
-        self.restore(s);
+        self.restore_history(s);
         self.finish_edit();
         self.dirty = true;
         self.refresh_links();

@@ -316,6 +316,23 @@ with a three-part numeric app release in `formatVersion` writes that schema revi
 Other imported format headers carry through subsequent saves. `updaterVersion` records the
 workspace release that wrote the file.
 
+When opening a caller, MaterialCraft reports numeric three-part app releases in the
+`formatVersion` of linked external SBS files. This checks the shape of the header
+without comparing release dates or versions. The advice appears in the local
+Console and in `package.warnings` from `materialcraft-cli info`. Shared session
+inspection omits it. When the window is shared with agents or started with
+`--control`, the Console directs users to the local CLI without displaying linked
+paths or header versions in captures. The check uses packages already resolved for
+this load, including cached sources. It skips library aliases and archive members.
+Saving the caller leaves external files unchanged.
+
+To migrate a project you control, back it up with its linked files and resources.
+Open each reported file separately, check for missing resources or import warnings,
+then save it at its existing path if writable. For protected files, including app
+assets, save a writable copy and relink the caller to it. Stop if an import or save fails. Reopen the
+caller in a fresh session to check the on-disk links and compare the material.
+See the [linked package checks](parity-fixes.md#saving-older-linked-packages-at-their-existing-paths).
+
 Every user-visible action is a `CommandSpec` (`engine/src/*_cmds.rs`): id, label, menu, shortcut,
 params doc, `enabled`, `run`. The UI calls them through `MaterialCraftApp::run`; the CLI, the JSON
 control channel and MCP dispatch the same ids. `Session::edit` snapshots the package before running

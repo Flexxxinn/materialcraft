@@ -126,7 +126,13 @@ impl Headless {
 
     pub fn inspect(&mut self) -> Value {
         self.session.cook_if_dirty();
-        inspect::session(&self.session, None)
+        let mut report = inspect::session(&self.session, None);
+        if self.trusted()
+            && let Some(warnings) = report.pointer_mut("/package/warnings").and_then(Value::as_array_mut)
+        {
+            warnings.extend(self.session.local_link_advice.values().cloned().map(Value::String));
+        }
+        report
     }
 
     pub fn command_list(&self, filter: Option<&str>) -> Value {
@@ -207,6 +213,9 @@ impl Headless {
         let (destination, workspace_write) = match &self.fs {
             Filesystem::Workspace(workspace) => {
                 let (destination, writer, save_path) = workspace.save_destination(&path)?;
+                // Resolving the workspace root can leave a "." component. Match the caller's
+                // absolute cache key without resolving the authorized path again on the host.
+                let destination: std::path::PathBuf = destination.components().collect();
                 (destination.to_string_lossy().into_owned(), Some((writer, save_path)))
             }
             Filesystem::TrustedLocal => (path.clone(), None),
@@ -248,6 +257,12 @@ impl Headless {
             }
             files.xml().map_err(|error| bad(error.to_string()))?.len()
         };
+        // The workspace has already resolved and authorized its destination
+        let local = if self.trusted() { std::fs::canonicalize(&destination).ok() } else { None };
+        let saved = local.as_deref().and_then(Path::to_str).unwrap_or(&destination);
+        // Refresh the open document under its new resolved identity, then return the caller's path.
+        self.session.path = Some(saved.to_owned());
+        self.session.record_saved_header(saved);
         self.session.path = Some(path.clone());
         self.session.modified = false;
         Ok(file_cmds::save_result(&mut self.session, &path, bytes))
