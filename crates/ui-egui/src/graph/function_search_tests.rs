@@ -258,3 +258,32 @@ fn another_function_in_the_editor_drops_the_open_search() {
     frames.run(Vec::new(), Modifiers::NONE);
     assert!(search(&frames).is_none(), "the search, whose wire names the first function's node, is gone");
 }
+
+/// Library graphs, not only built-in nodes, can be searched for and placed on a material graph
+#[test]
+fn material_search_places_a_library_graph_and_wires_it() {
+    let mut frames = Frames::new(new_session());
+    frames.app.run("file.new", json!({})).unwrap();
+    let source = frames.app.run("graph.node.add", json!({"def": "uniform", "at": [0.0, 0.0]})).unwrap()["id"].as_u64().unwrap();
+    for _ in 0..4 {
+        frames.run(Vec::new(), Modifiers::NONE);
+    }
+
+    crate::graph::search::open(
+        &mut frames.app,
+        crate::graph::editor_target::EditorTarget::Material,
+        Pos2::new(300.0, 0.0),
+        Some(SearchWire::From((NodeId(source), "output".into()))),
+    );
+    frames.app.graph.search.as_mut().unwrap().text = "rgba split".into();
+    let rows = candidates(&frames.app, None, "rgba split");
+    assert!(matches!(rows.first().map(|row| &row.pick), Some(SearchPick::Graph { .. })), "{rows:?}");
+
+    frames.run(Vec::new(), Modifiers::NONE);
+    frames.run(vec![press(Key::Enter)], Modifiers::NONE);
+    frames.run(vec![release(Key::Enter)], Modifiers::NONE);
+
+    let graph = frames.app.session.graph().unwrap();
+    let added = graph.nodes.iter().find(|node| node.def == "graph_instance").expect("the library graph was added");
+    assert!(graph.connections.iter().any(|wire| wire.from == NodeId(source) && wire.to == added.id), "the dragged wire connects");
+}
