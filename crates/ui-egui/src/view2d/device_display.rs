@@ -152,9 +152,6 @@ mod tests {
 
     use crate::view2d::image_source::{Backdrop, ImageSource};
 
-    // Headless EGL contexts can conflict when parallel tests open native adapters
-    static NATIVE_ADAPTER_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// A gray and a color plane resident on one compute device, the image display of that device and the window's
     /// renderer on it; `None` without an admitted adapter
     fn resident() -> Option<([Arc<MaterialImage>; 2], ImageDisplay, DeviceDisplay)> {
@@ -187,8 +184,7 @@ mod tests {
 
     #[test]
     fn a_resident_image_is_drawn_on_the_device_as_the_host_path_draws_it_without_a_readback() {
-        let _adapter_test = NATIVE_ADAPTER_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((images, mut display, _)) = resident() else { return };
+        let Some((_adapter, (images, mut display, _))) = crate::native_adapter_test(resident) else { return };
         let background = Image::generate(3, 5, Kind::Color, |x, y| [x as f32 / 2.0, y as f32 / 4.0, 0.3, if x == 1 { 0.4 } else { 1.0 }]);
         let views = [
             View2d::default(),
@@ -258,8 +254,7 @@ mod tests {
         use crate::view2d::shown::Shown;
         use crate::view2d::shown_image::ShownImage;
 
-        let _adapter_test = NATIVE_ADAPTER_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(([gray, _], _, window)) = resident() else { return };
+        let Some((_adapter, ([gray, _], _, window))) = crate::native_adapter_test(resident) else { return };
         let mut app = showing(&gray, window);
         let settings = DisplaySettings { channel: None, srgb: true, premultiplied: false, black_backdrop: false, background_mix: 500, factor: 1 };
 
@@ -298,8 +293,7 @@ mod tests {
         use crate::view2d::shown::Shown;
         use crate::view2d::shown_image::ShownImage;
 
-        let _adapter_test = NATIVE_ADAPTER_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(([gray, _], _, window)) = resident() else { return };
+        let Some((_adapter, ([gray, _], _, window))) = crate::native_adapter_test(resident) else { return };
         let mut app = showing(&gray, window);
 
         Shown::request_host(&mut app, &egui::Context::default());
@@ -327,8 +321,7 @@ mod tests {
     fn copy_screenshot_and_save_read_a_device_picture_back_as_the_host_path_shows_it() {
         use crate::view2d::shown::Shown;
 
-        let _adapter_test = NATIVE_ADAPTER_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(([_, color], _, window)) = resident() else { return };
+        let Some((_adapter, ([_, color], _, window))) = crate::native_adapter_test(resident) else { return };
         let mut app = showing(&color, window);
         let shown = Shown::current(&app).unwrap();
         let revision = crate::view2d::viewport::revision(&shown, &app.session.view2d, app.view2d.background_generation);
@@ -350,8 +343,7 @@ mod tests {
         use crate::view2d::shown_image::ShownImage;
         use materialcraft_engine::core::NodeId;
 
-        let _adapter_test = NATIVE_ADAPTER_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(([gray, _], _, mut window)) = resident() else { return };
+        let Some((_adapter, ([gray, _], _, mut window))) = crate::native_adapter_test(resident) else { return };
         let settings = DisplaySettings { channel: None, srgb: true, premultiplied: false, black_backdrop: false, background_mix: 0, factor: 1 };
         window.picture(&gray, gray.size, settings, None, [512.0, 512.0], false).unwrap();
         let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
@@ -369,8 +361,7 @@ mod tests {
     fn a_tiled_device_picture_fills_the_whole_view_past_the_copy_limit() {
         use crate::state::ImageCamera;
 
-        let _adapter_test = NATIVE_ADAPTER_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(([gray, _], _, window)) = resident() else { return };
+        let Some((_adapter, ([gray, _], _, window))) = crate::native_adapter_test(resident) else { return };
         let mut app = showing(&gray, window);
         app.session.view2d.tiled = true;
 
@@ -408,14 +399,13 @@ mod tests {
     }
 
     #[test]
-    fn the_window_samples_the_same_texture_until_the_picture_changes() {
-        let _adapter_test = NATIVE_ADAPTER_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(([gray, color], _, mut window)) = resident() else { return };
+    fn the_window_reuses_the_texture_registration_across_picture_changes() {
+        let Some((_adapter, ([gray, color], _, mut window))) = crate::native_adapter_test(resident) else { return };
         let settings = DisplaySettings { channel: None, srgb: true, premultiplied: false, black_backdrop: false, background_mix: 0, factor: 1 };
         assert!(window.shows(&gray, None));
 
         let first = window.picture(&gray, gray.size, settings, None, [512.0, 512.0], false).unwrap();
-        assert_eq!(window.picture(&gray, gray.size, settings, None, [512.0, 512.0], false), Some(first), "an unchanged picture is drawn once");
+        assert_eq!(window.picture(&gray, gray.size, settings, None, [512.0, 512.0], false), Some(first), "an unchanged picture keeps its registration");
         assert_eq!(window.picture(&color, color.size, settings, None, [128.0, 64.0], false), Some(first), "another picture reuses the registration");
 
         window.release();
