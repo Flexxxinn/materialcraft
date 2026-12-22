@@ -363,6 +363,31 @@ mod tests {
         }
     }
 
+    /// At the view's default budget the rounded cube's flat faces are tessellated at least as
+    /// finely as the sphere, whose height map texels are about as large
+    #[test]
+    fn rounded_cube_flats_are_tessellated_like_the_sphere() {
+        let budget = relief_triangles(&View3d::default());
+        let longest_edge = |id: &str, flats_only: bool| {
+            let base = builtin_mesh(id);
+            let relief = ReliefMesh::new(&base, subdivision_steps(&base, budget));
+            let mesh = &relief.mesh;
+            let flat = |corners: &&[u32; 3]| corners.iter().all(|&i| mesh.normals[i as usize].abs().max_element() > 0.9999);
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|corners| !flats_only || flat(corners))
+                .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+                .map(|(a, b)| mesh.positions[a as usize].distance(mesh.positions[b as usize]))
+                .fold(0.0f32, f32::max)
+        };
+
+        let (flats, sphere) = (longest_edge("rounded_cube", true), longest_edge("sphere", false));
+
+        assert!(flats > 0.0 && flats <= sphere, "rounded cube flats {flats} against sphere {sphere}");
+    }
+
     /// A second height edit on the same scene and budget does not subdivide again and gives the fresh result
     #[test]
     fn a_second_height_edit_reuses_the_subdivided_mesh() {

@@ -142,49 +142,56 @@ fn rounded_box_into(builder: &mut Builder, center: Vec3, half: Vec3, bevel: f32,
         (-Vec3::Y, Vec3::X, -Vec3::Z),
     ];
 
-    // Subdivide each curved edge separately to keep the flats evenly sampled
-    let (bevel_steps, flat_steps) = if bevel > 0.0 { (6usize, 10usize) } else { (0, 12) };
-
-    // Coordinates along one face axis from -h to h, dense in the bevels
-    let coordinates = |h: f32| -> Vec<f32> {
-        let inner = h - bevel;
-        let mut samples = Vec::new();
-        for i in 0..bevel_steps {
-            samples.push(-h + bevel * i as f32 / bevel_steps as f32);
-        }
-        for i in 0..=flat_steps {
-            samples.push(-inner + 2.0 * inner * i as f32 / flat_steps as f32);
-        }
-        for i in 1..=bevel_steps {
-            samples.push(inner + bevel * i as f32 / bevel_steps as f32);
-        }
-        samples
-    };
-
-    // Use arc length past the flat face so texels keep their size across the bevel
-    let surface = |x: f32, h: f32| -> f32 {
-        let inner = h - bevel;
-        if x.abs() <= inner || bevel <= 0.0 {
-            return x;
-        }
-
-        x.signum() * (inner + bevel * ((x.abs() - inner) / bevel).atan())
-    };
-
     let inner = half - Vec3::splat(bevel);
     for (n, u, v) in faces {
         let (half_u, half_v, half_depth) = ((u * half).abs().max_element(), (v * half).abs().max_element(), (n * half).abs().max_element());
-        let (u_coordinates, v_coordinates) = (coordinates(half_u), coordinates(half_v));
-        let (cols, rows) = (u_coordinates.len() - 1, v_coordinates.len() - 1);
+        let (u_samples, v_samples) = (box_axis_samples(half_u, bevel), box_axis_samples(half_v, bevel));
+        let (cols, rows) = (u_samples.len() - 1, v_samples.len() - 1);
         builder.grid(rows, cols, |i, j| {
-            let (offset_u, offset_v) = (u_coordinates[j], v_coordinates[i]);
+            let ((offset_u, surface_u), (offset_v, surface_v)) = (u_samples[j], v_samples[i]);
             let point = n * half_depth + u * offset_u + v * offset_v;
             let clamped = point.clamp(-inner, inner);
             let direction = (point - clamped).try_normalize().unwrap_or(n);
             let (p, normal) = if bevel > 0.0 { (clamped + direction * bevel, direction) } else { (point, n) };
-            (center + p, normal, Vec2::new(0.5 + surface(offset_u, half_u) / unit, 0.5 + surface(offset_v, half_v) / unit))
+            (center + p, normal, Vec2::new(0.5 + surface_u / unit, 0.5 + surface_v / unit))
         });
     }
+}
+
+/// Squares along each side of a cube face
+const CUBE_FACE_STEPS: usize = 12;
+/// Largest surface distance between neighbouring vertices of a rounded box: about 24 steps
+/// across a face of the rounded cube, which stays under a quarter of the default relief budget
+/// and so is subdivided twice there
+const ROUNDED_BOX_STEP: f32 = 0.088;
+/// Fewest steps across half of a box's rounding
+const ROUNDING_HALF_STEPS: usize = 2;
+
+/// Samples along one face axis of half extent `h`, from one edge to the other, as (offset in the
+/// face's plane, surface distance from the middle of the face). On a rounded box they are evenly
+/// spaced along the surface on the flat part and on each half rounding, so the flat part gets about as
+/// many vertices per unit as the roundings. Both faces at an edge sample its axis the same way,
+/// so their vertices meet.
+fn box_axis_samples(h: f32, bevel: f32) -> Vec<(f32, f32)> {
+    if bevel <= 0.0 {
+        return (0..=CUBE_FACE_STEPS).map(|i| -h + 2.0 * h * i as f32 / CUBE_FACE_STEPS as f32).map(|x| (x, x)).collect();
+    }
+
+    let inner = h - bevel;
+    let steps = |length: f32| (length / ROUNDED_BOX_STEP).ceil() as usize;
+    let (flat_steps, rounding_steps) = (steps(2.0 * inner).max(1), steps(bevel * PI * 0.25).max(ROUNDING_HALF_STEPS));
+
+    // Even angles over the half rounding: the plane offset whose arc reaches that angle
+    let rounding = |i: usize| {
+        let angle = i as f32 / rounding_steps as f32 * PI * 0.25;
+        let offset = if i == rounding_steps { h } else { inner + bevel * angle.tan() };
+        (offset, inner + bevel * angle)
+    };
+
+    let mut samples: Vec<(f32, f32)> = (1..=rounding_steps).rev().map(rounding).map(|(offset, surface)| (-offset, -surface)).collect();
+    samples.extend((0..=flat_steps).map(|i| -inner + 2.0 * inner * i as f32 / flat_steps as f32).map(|x| (x, x)));
+    samples.extend((1..=rounding_steps).map(rounding));
+    samples
 }
 
 /// Surface of revolution of a profile `(radius, y)` listed top → bottom, mapped into `uv_rect`
