@@ -17,6 +17,8 @@ pub(crate) enum SearchWire {
 pub(crate) enum SearchPick {
     /// A node definition.
     Definition(&'static str),
+    /// An instance of a library graph (`package` is its `sbs://` path) or of a graph in the current package.
+    Graph { package: Option<String>, graph: String },
     /// A Function graph node.
     Function(crate::function::library::FunctionLibraryDrag),
 }

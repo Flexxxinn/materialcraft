@@ -61,9 +61,10 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
             if matches!(app.graph.search.as_ref().and_then(|search| search.wire.as_ref()), Some(SearchWire::To(_))) {
                 all.retain(|(_, candidate)| match &candidate.pick {
                     SearchPick::Definition(id) => materialcraft_engine::nodes::find(id).is_some_and(|definition| !definition.outputs.is_empty()),
-                    SearchPick::Function(_) => true,
+                    SearchPick::Graph { .. } | SearchPick::Function(_) => true,
                 });
             }
+            all.extend(graph_candidates(app, &words));
         }
         Some(editor) => {
             let Some(target) = editor.command_target() else { return Vec::new() };
@@ -92,7 +93,7 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
                 let source = match &candidate.pick {
                     SearchPick::Function(FunctionLibraryDrag::Operation(operation)) => (operation.clone(), String::new()),
                     SearchPick::Function(FunctionLibraryDrag::Instance { package, graph }) => (package.clone(), graph.clone()),
-                    SearchPick::Definition(_) => continue,
+                    SearchPick::Definition(_) | SearchPick::Graph { .. } => continue,
                 };
                 if seen.insert(source) {
                     all.push((candidate.label.clone(), candidate));
@@ -104,6 +105,38 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
         all.sort_by_key(|(label, _)| !label.to_lowercase().starts_with(first));
     }
     all.into_iter().map(|(_, candidate)| candidate).collect()
+}
+
+/// Graphs the material graph can instance: the library's, then the current package's other graphs.
+fn graph_candidates(app: &MaterialCraftApp, words: &[String]) -> Vec<(String, SearchCandidate)> {
+    let mut found = Vec::new();
+    let mut add = |package: Option<&str>, graph: &str, label: &str, group: &str| {
+        let hay = format!("{} {} {}", label.to_lowercase(), graph.to_lowercase(), group.to_lowercase());
+        if words.iter().all(|word| hay.contains(word)) {
+            let group = tr(group.rsplit('/').next().unwrap_or(group)).to_string();
+            let pick = SearchPick::Graph { package: package.map(str::to_string), graph: graph.to_string() };
+            found.push((label.to_string(), SearchCandidate { label: label.to_string(), group, pick }));
+        }
+    };
+
+    // The same graph may sit in two library categories
+    let mut seen = BTreeSet::new();
+    for entry in app.session.library_entries().iter() {
+        if let LibraryItem::Instance { package, graph } = &entry.item
+            && entry.missing.is_none()
+            && seen.insert((package.clone(), graph.clone()))
+        {
+            add(Some(package), graph, &entry.label, &entry.category);
+        }
+    }
+
+    for (index, graph) in app.session.pkg.graphs.iter().enumerate() {
+        if index != app.session.graph && graph.function.is_none() && graph.nodes.iter().any(|node| node.def == "output") {
+            add(None, &graph.sbs_path(), graph.display_name(), "Current package");
+        }
+    }
+
+    found
 }
 
 /// Reports the current search state to the inspection interface.
@@ -184,6 +217,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, mut editor: SearchEd
             .map(|row| {
                 let kind = match &row.pick {
                     SearchPick::Definition(def) => NodeType::Material(def),
+                    SearchPick::Graph { .. } => NodeType::Material("graph_instance"),
                     SearchPick::Function(FunctionLibraryDrag::Operation(op)) => NodeType::Function(op),
                     SearchPick::Function(FunctionLibraryDrag::Instance { .. }) => NodeType::Function("instance"),
                 };
@@ -245,6 +279,26 @@ fn pick_candidate(app: &mut MaterialCraftApp, editor: &mut SearchEditor<'_>, sea
                 && let Some(output) = app.session.output_ports(NodeId(id)).first().cloned()
             {
                 app.run("graph.connect", json!({"from": id, "fromPort": output, "to": to.0, "toPort": port}));
+            }
+        }
+        (SearchEditor::Material, SearchPick::Graph { package, graph }) => {
+            let mut params = json!({"graph": graph, "at": [search.at.x, search.at.y - 20.0]});
+            match package {
+                Some(package) => params["package"] = json!(package),
+                None => params["document"] = json!(app.session.document_id),
+            }
+            let Some(id) = app.run("graph.instance.add", params).and_then(|result| result.get("id").and_then(Value::as_u64)) else { return };
+
+            match &search.wire {
+                Some(SearchWire::From((node, port))) => {
+                    app.run("graph.connect", json!({"from": node.0, "fromPort": port, "to": id}));
+                }
+                Some(SearchWire::To((to, port))) => {
+                    if let Some(output) = app.session.output_ports(NodeId(id)).first().cloned() {
+                        app.run("graph.connect", json!({"from": id, "fromPort": output, "to": to.0, "toPort": port}));
+                    }
+                }
+                None => {}
             }
         }
         (SearchEditor::Function(editor), SearchPick::Function(entry)) => {
