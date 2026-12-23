@@ -269,6 +269,7 @@ fn material_search_places_a_library_graph_and_wires_it() {
         frames.run(Vec::new(), Modifiers::NONE);
     }
 
+    let before = frames.app.session.graph().unwrap().clone();
     let from = frames.app.graph.ports.iter().find(|pin| pin.node == NodeId(source) && pin.output).unwrap().pos;
     let drop = empty(&frames);
     drag(&mut frames, from, drop);
@@ -290,6 +291,12 @@ fn material_search_places_a_library_graph_and_wires_it() {
 
     assert!(added.instance.as_ref().unwrap().package.starts_with("sbs://"));
     assert!(graph.connections.iter().any(|wire| wire.from == NodeId(source) && wire.to == added.id), "the dragged wire connects");
+
+    let connected = graph.clone();
+    frames.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(frames.app.session.graph().unwrap(), &before);
+    frames.app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(frames.app.session.graph().unwrap(), &connected);
 }
 
 fn material_canvas_with_generator() -> (Frames, NodeId) {
@@ -361,6 +368,7 @@ fn editing_the_graph_dismisses_a_pending_wire_search() {
 #[test]
 fn material_wire_from_input_connects_a_current_package_generator() {
     let (mut frames, node) = material_canvas_with_generator();
+    let before = frames.app.session.graph().unwrap().clone();
     let input = frames.app.graph.ports.iter().find(|pin| pin.node == node && !pin.output).unwrap().clone();
     let drop = empty(&frames);
     drag(&mut frames, input.pos, drop);
@@ -376,4 +384,48 @@ fn material_wire_from_input_connects_a_current_package_generator() {
     assert_eq!(wire.from_port, "image");
     assert_eq!(instance.graph, "LocalGenerator");
     assert!(instance.package.is_empty());
+
+    let connected = graph.clone();
+    frames.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(frames.app.session.graph().unwrap(), &before);
+    frames.app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(frames.app.session.graph().unwrap(), &connected);
+}
+
+#[test]
+fn material_wire_search_excludes_direct_and_transitive_graph_dependents() {
+    use materialcraft_engine::{core::Graph, execute};
+
+    let mut session = new_session();
+    let active = session.graph_mut().unwrap();
+    active.folder = "Folder".into();
+    active.add_node("output", [200.0, 0.0]);
+    let node = active.add_node("blend", [0.0; 2]);
+    for name in ["DirectConsumer", "TransitiveConsumer", "Independent"] {
+        let mut graph = Graph::new(name);
+        graph.add_node("output", [200.0, 0.0]);
+        session.pkg.graphs.push(graph);
+    }
+
+    execute(&mut session, "graph.open", &json!({"graph": "DirectConsumer"})).unwrap();
+    execute(&mut session, "graph.instance.add", &json!({"document": 0, "graph": "Folder/New_graph"})).unwrap();
+    execute(&mut session, "graph.open", &json!({"graph": "TransitiveConsumer"})).unwrap();
+    execute(&mut session, "graph.instance.add", &json!({"document": 0, "graph": "DirectConsumer"})).unwrap();
+    execute(&mut session, "graph.open", &json!({"graph": "Folder/New_graph"})).unwrap();
+    let mut frames = Frames::new(session);
+    frames.app.ui.frame_all = true;
+    frames.run(Vec::new(), Modifiers::NONE);
+    let input = frames.app.graph.ports.iter().find(|pin| pin.node == node && !pin.output).unwrap().pos;
+    let drop = empty(&frames);
+    drag(&mut frames, input, drop);
+
+    assert!(matches!(search(&frames).unwrap().wire, Some(SearchWire::To(_))));
+    let graph_rows: Vec<_> = candidates(&frames.app, None, "")
+        .into_iter()
+        .filter_map(|row| match row.pick {
+            SearchPick::Graph { package: None, graph, .. } => Some(graph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(graph_rows, ["Independent"]);
 }

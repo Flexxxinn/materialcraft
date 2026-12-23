@@ -54,8 +54,9 @@ pub fn reconnect<'a>(
             continue;
         };
 
-        if instance.graph.rsplit_once('/').is_some_and(|(folder, _)| folder != graph.folder) {
-            graphs.entry(instance.package.clone()).or_default().insert(instance.graph.clone(), graph.sbs_path());
+        let path = graph.sbs_path();
+        if instance.graph != path {
+            graphs.entry(instance.package.clone()).or_default().insert(instance.graph.clone(), path);
         }
     }
 

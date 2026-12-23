@@ -19,7 +19,7 @@ use craft_ui::{
 use egui::{Pos2, Ui};
 use materialcraft_engine::{
     FunctionEdit, LibraryItem,
-    core::{Graph, NodeId, ValueType},
+    core::{Graph, NodeId, Package, ValueType},
     eval, nodes,
 };
 use serde_json::{Value, json};
@@ -138,12 +138,13 @@ fn graph_candidates(app: &MaterialCraftApp, wire: &SearchWire) -> Vec<(String, S
             let Ok(target) = current.node(*node) else { return Vec::new() };
             let (inputs, _) = eval::ports(&app.session.pkg, current, target);
             let Some(input) = inputs.iter().find(|input| &input.id == port) else { return Vec::new() };
+
             (input.value_type, input.value_type.is_none() && matches!(target.def.as_str(), "dot" | "output"))
         }
     };
 
     let mut found = Vec::new();
-    let mut add = |package: Option<&str>, graph: &Graph, label: &str, group: &str| {
+    let mut add = |package: Option<&str>, source: &Package, graph: &Graph, label: &str, group: &str| {
         let (inputs, outputs) = nodes::graph_interface::graph_ports(graph);
         if outputs.is_empty() {
             return;
@@ -154,6 +155,12 @@ fn graph_candidates(app: &MaterialCraftApp, wire: &SearchWire) -> Vec<(String, S
             SearchWire::To(_) => outputs,
         };
         let Some(port) = ports.into_iter().find(|port| accepts_any || ValueType::from_code(port.type_code) == value_type) else { return };
+
+        let path = package.or(app.session.path.as_deref());
+        if !app.session.graph_instance_would_cycle(source, path, graph).is_ok_and(|cycle| !cycle) {
+            return;
+        }
+
         let graph = graph.sbs_path();
         let search_text = format!("{} {} {}", label.to_lowercase(), graph.to_lowercase(), group.to_lowercase());
         let group = tr(group.rsplit('/').next().unwrap_or(group)).to_string();
@@ -168,15 +175,16 @@ fn graph_candidates(app: &MaterialCraftApp, wire: &SearchWire) -> Vec<(String, S
         if let LibraryItem::Instance { package, graph } = &entry.item
             && entry.missing.is_none()
             && seen.insert((package, graph))
-            && let Some((_, source)) = app.session.pkg.dependencies.get(package).and_then(|source| source.graph_by_name(graph))
+            && let Some(source) = app.session.pkg.dependencies.get(package)
+            && let Some((_, graph)) = source.graph_by_name(graph)
         {
-            add(Some(package), source, &entry.label, &entry.category);
+            add(Some(package), source, graph, &entry.label, &entry.category);
         }
     }
 
     for (index, graph) in app.session.pkg.graphs.iter().enumerate() {
         if index != app.session.graph && graph.function.is_none() {
-            add(None, graph, graph.display_name(), "Current package");
+            add(None, &app.session.pkg, graph, graph.display_name(), "Current package");
         }
     }
 
@@ -343,13 +351,13 @@ fn pick_candidate(app: &mut MaterialCraftApp, editor: &mut SearchEditor<'_>, sea
                 Some(package) => params["package"] = json!(package),
                 None => params["document"] = json!(app.session.document_id),
             }
-            let Some(id) = app.run("graph.instance.add", params).and_then(|result| result.get("id").and_then(Value::as_u64)) else { return };
 
-            let connection = match wire {
-                SearchWire::From((from, output)) => json!({"from": from.0, "fromPort": output, "to": id, "toPort": port}),
-                SearchWire::To((to, input)) => json!({"from": id, "fromPort": port, "to": to.0, "toPort": input}),
-            };
-            app.run("graph.connect", connection);
+            match wire {
+                SearchWire::From((from, output)) => params["connectFrom"] = json!({"node": from.0, "port": output, "instancePort": port}),
+                SearchWire::To((to, input)) => params["connectTo"] = json!({"node": to.0, "port": input, "instancePort": port}),
+            }
+
+            app.run("graph.instance.add", params);
         }
         (SearchEditor::Function(editor), SearchPick::Function(entry)) => {
             let before = editor.selection.clone();

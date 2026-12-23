@@ -89,6 +89,59 @@ fn creation_rejects_cycles_missing_outputs_and_incompatible_graph_kinds_atomical
 }
 
 #[test]
+fn instance_add_with_invalid_connection_keeps_the_graph_and_history() {
+    let (mut package, _) = source();
+    let input = package.graphs[0].add_node("input_color", [0.0, 200.0]);
+    package.graphs[0].node_mut(input).unwrap().params.insert("identifier".into(), Value::Text("image".into()));
+    let mut target = float_graph("Target");
+    let uniform = target.add_node("uniform", [0.0; 2]);
+    let blend = target.add_node("blend", [200.0, 0.0]);
+    target.connect(uniform, "output", blend, "foreground").unwrap();
+    package.graphs.push(target);
+    let mut session = Session::new(package);
+    execute(&mut session, "graph.open", &json!({"graph": "Target"})).unwrap();
+    session.selection = vec![blend];
+    let before = session.pkg.clone();
+    let selection = session.selection.clone();
+    let modified = session.modified;
+
+    for connection in [
+        json!({"connectFrom": {"node": uniform.0, "port": "output", "instancePort": "missing"}}),
+        json!({"connectTo": {"node": blend.0, "port": "foreground", "instancePort": "missing"}}),
+    ] {
+        let mut params = json!({"document": 0, "graph": "Source"});
+        params.as_object_mut().unwrap().extend(connection.as_object().unwrap().clone());
+        assert!(execute(&mut session, "graph.instance.add", &params).is_err());
+        assert_eq!(session.pkg, before);
+        assert_eq!(session.selection, selection);
+        assert_eq!(session.modified, modified);
+        assert!(!session.can_undo());
+    }
+}
+
+#[test]
+fn instance_add_rejects_a_cycle_through_a_legacy_graph_name() {
+    let (mut package, _) = source();
+    package.graphs[0].folder = "Folder".into();
+    let mut consumer = float_graph("Consumer");
+    consumer.add_node("output", [200.0, 0.0]);
+    package.graphs.push(consumer);
+    let mut session = Session::new(package);
+    execute(&mut session, "graph.open", &json!({"graph": "Consumer"})).unwrap();
+    execute(&mut session, "graph.instance.add", &json!({"document": 0, "graph": "Folder/Source"})).unwrap();
+    session.graph_mut().unwrap().instances_mut().next().unwrap().graph = "Source".into();
+    execute(&mut session, "graph.open", &json!({"graph": "Folder/Source"})).unwrap();
+    let before = session.pkg.clone();
+    let history = session.history();
+
+    let error = execute(&mut session, "graph.instance.add", &json!({"document": 0, "graph": "Consumer"})).unwrap_err();
+
+    assert!(error.to_string().contains("dependency cycle"));
+    assert_eq!(session.pkg, before);
+    assert_eq!(session.history(), history);
+}
+
+#[test]
 fn failed_edit_groups_do_not_publish_source_changes() {
     let (source, value) = source();
     let mut session = Session::new(source);

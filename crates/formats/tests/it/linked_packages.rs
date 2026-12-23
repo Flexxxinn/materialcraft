@@ -6,13 +6,13 @@ use materialcraft_formats::{
 };
 use std::collections::BTreeMap;
 
-fn project_with_link(members: &[(&str, &str)]) -> ProjectFiles {
+fn project_with_link(requested: &str, members: &[(&str, &str)]) -> ProjectFiles {
     let mut caller = Package::new("Caller");
     let mut graph = Graph::new("Target");
     let node = graph.add_node("graph_instance", [0.; 2]);
     graph.node_mut(node).unwrap().instance = Some(GraphInstance {
         package: "old/material.sbs".into(),
-        graph: "Old/Material".into(),
+        graph: requested.into(),
         label: String::new(),
         inputs: vec![],
         outputs: vec![],
@@ -33,7 +33,7 @@ fn project_with_link(members: &[(&str, &str)]) -> ProjectFiles {
 
 #[test]
 fn archived_package_and_graph_moves_survive_repacking() {
-    let files = project_with_link(&[("new/material.sbs", "Material")]);
+    let files = project_with_link("Old/Material", &[("new/material.sbs", "Material")]);
     let opened = project::read(&files.zip().unwrap(), "caller.mcraft").unwrap();
     let instance = opened.pkg.graphs[0].instances().next().unwrap();
 
@@ -51,11 +51,25 @@ fn archived_package_and_graph_moves_survive_repacking() {
 }
 
 #[test]
+fn archived_root_to_folder_move_preserves_the_recovered_graph_identity() {
+    let files = project_with_link("Material", &[("new/material.sbs", "Material")]);
+    let opened = project::read(&files.zip().unwrap(), "caller.mcraft").unwrap();
+    let saved = ProjectFiles::build(&opened.pkg, "copy.mcraft", true).unwrap();
+    let mut copy = project::read(&saved.zip().unwrap(), "copy.mcraft").unwrap();
+    let instance = copy.pkg.graphs[0].instances().next().unwrap();
+    std::sync::Arc::make_mut(copy.pkg.dependencies.get_mut(&instance.package).unwrap()).graphs.push(Graph::new("Material"));
+
+    assert!(copy.warnings.is_empty(), "{:?}", copy.warnings);
+    assert_eq!(instance.graph, "Moved/Material");
+    assert_eq!(copy.pkg.dependencies[&instance.package].graph_by_name(&instance.graph).unwrap().1.folder, "Moved");
+}
+
+#[test]
 fn missing_ambiguous_or_incompatible_archived_packages_keep_the_reference_without_reading_disk() {
     for files in [
-        project_with_link(&[]),
-        project_with_link(&[("a/material.sbs", "Material"), ("b/material.sbs", "Material")]),
-        project_with_link(&[("new/material.sbs", "Different")]),
+        project_with_link("Old/Material", &[]),
+        project_with_link("Old/Material", &[("a/material.sbs", "Material"), ("b/material.sbs", "Material")]),
+        project_with_link("Old/Material", &[("new/material.sbs", "Different")]),
     ] {
         let read = project::read_files(&files, "caller.mcraft", None, &|_| panic!("unexpected external read")).unwrap();
         let instance = read.pkg.graphs[0].instances().next().unwrap();
