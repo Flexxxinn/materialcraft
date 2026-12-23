@@ -217,7 +217,7 @@ impl Headless {
         };
 
         file_cmds::check_save_path(&destination)?;
-        let files = file_cmds::save_files_at(&self.session, &destination)?;
+        let (files, dependency_paths) = file_cmds::save_files_with_dependency_paths_at(&self.session, &destination)?;
         let bytes = if file_cmds::is_mcraft(&path) {
             let bytes = files.zip().map_err(|error| bad(error.to_string()))?;
             if let Some((writer, save_path)) = &workspace_write {
@@ -251,17 +251,25 @@ impl Headless {
             }
             files.xml().map_err(|error| bad(error.to_string()))?.len()
         };
+        drop(files);
 
         // The workspace has already resolved and authorized its destination
         let local = if self.trusted() { std::fs::canonicalize(&destination).ok() } else { None };
         let saved = local.as_deref().and_then(Path::to_str).unwrap_or(&destination);
 
+        // Report compatibility warnings while the bundled sources still have their original keys
+        let reply = file_cmds::save_result(&mut self.session, &path, bytes);
+
         // Refresh links at the resolved identity before restoring the caller's path
         self.session.path = Some(saved.to_owned());
-        self.session.record_saved_header(saved);
+        if file_cmds::is_mcraft(&path) {
+            self.session.record_saved_header(saved);
+        } else {
+            self.session.record_saved_sbs(saved, dependency_paths);
+        }
         self.session.path = Some(path.clone());
         self.session.modified = false;
-        Ok(file_cmds::save_result(&mut self.session, &path, bytes))
+        Ok(reply)
     }
 
     /// Embed an image file as a bitmap resource

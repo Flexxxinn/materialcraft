@@ -2,6 +2,7 @@ pub use crate::Exported;
 pub use crate::linked_resource::reader as linked_files;
 
 use serde_json::{Value as J, json};
+use std::collections::BTreeMap;
 
 use materialcraft_core::{Graph, Package, Resource, ResourceBytes};
 use materialcraft_formats::{Depth, encode, output_name};
@@ -399,19 +400,26 @@ fn verified_library_reference(session: &Session, root: &std::path::Path, source:
 }
 
 pub fn save_files_at(session: &Session, path: &str) -> Result<materialcraft_formats::project::ProjectFiles> {
+    save_files_with_dependency_paths_at(session, path).map(|(files, _)| files)
+}
+
+/// Keep the writer's dependency filenames available for publishing a successful save to the registry.
+pub fn save_files_with_dependency_paths_at(session: &Session, path: &str) -> Result<(materialcraft_formats::project::ProjectFiles, BTreeMap<String, String>)> {
+    use materialcraft_formats::project::ProjectFiles;
+
     let active_package = session.package(session.document_id)?;
     let filename = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("package.sbs");
     if is_mcraft(path) {
-        return Ok(materialcraft_formats::project::ProjectFiles::build(active_package, filename, true)?);
+        return Ok(ProjectFiles::build_with_dependency_paths(active_package, filename, true, false)?);
     }
 
     let package = package_for_save(session, Some(path));
     #[cfg(not(target_arch = "wasm32"))]
     if materialcraft_formats::sbs::library::contains_file(std::path::Path::new(path)) {
-        return Ok(materialcraft_formats::project::ProjectFiles::build_linked(&package, filename)?);
+        return Ok(ProjectFiles::build_with_dependency_paths(&package, filename, false, true)?);
     }
 
-    Ok(materialcraft_formats::project::ProjectFiles::build(&package, filename, false)?)
+    Ok(ProjectFiles::build_with_dependency_paths(&package, filename, false, false)?)
 }
 
 /// Check the resolved package destination before writing the document or its sidecars.

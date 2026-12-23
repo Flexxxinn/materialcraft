@@ -198,6 +198,144 @@ mod end_merge_tests {
         assert!(saved.load_warnings.is_empty());
     }
 
+    fn check_saved_sbs_sidecars(confined: bool) {
+        use materialcraft_engine::{
+            Session,
+            core::{Graph, NodeId, OutputFormat, Package, ResourceBytes, Value},
+            execute, file_cmds, formats,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let archive = root.join("origin.mcraft");
+        let destination = root.join("saved.sbs");
+        let caller = root.join("caller.sbs");
+        let initial = [0.25, 0.5, 0.75, 1.0];
+        let replacement = [0.75, 0.25, 0.5, 1.0];
+        let color_package = |name: &str, color| {
+            let mut package = Package::new(name);
+            let mut graph = Graph::new(name);
+            graph.size = [4; 2];
+            graph.format = OutputFormat::F32;
+            let uniform = graph.add_node("uniform", [0.0; 2]);
+            graph.node_mut(uniform).unwrap().params.insert("color".into(), Value::Color(color));
+            let output = graph.add_node("output", [200.0, 0.0]);
+            graph.node_mut(output).unwrap().params.insert("identifier".into(), Value::Text("color".into()));
+            graph.connect(uniform, "output", output, "input").unwrap();
+            package.graphs.push(graph);
+            package
+        };
+        let mut setup = Session::new(color_package("Leaf", initial));
+        execute(&mut setup, "file.save", &json!({"path":root.join("leaf.sbs")})).unwrap();
+        for (name, file) in [("Middle", root.join("middle.sbs")), ("Paint", archive.clone())] {
+            let source = setup.document_id;
+            let source_name = setup.pkg.graphs[0].name.clone();
+            execute(&mut setup, "file.new", &json!({"name":name,"template":"empty","size":16,"newPackage":true})).unwrap();
+            setup.graph_mut().unwrap().format = OutputFormat::F32;
+            let instance = execute(&mut setup, "graph.instance.add", &json!({"document":source,"graph":source_name})).unwrap()["id"].clone();
+            execute(&mut setup, "graph.node.add", &json!({"def":"output","params":{"identifier":"color"},"connectFrom":{"node":instance,"port":"color"}}))
+                .unwrap();
+            execute(&mut setup, "file.save", &json!({"path":file})).unwrap();
+        }
+
+        std::fs::write(&destination, formats::sbs::write_sbs(&color_package("Paint", replacement)).unwrap()).unwrap();
+
+        let mut session = Session::new(Package::new("Initial"));
+        file_cmds::open_file(&mut session, destination.to_str().unwrap()).unwrap();
+        let closed = session.document_id;
+        execute(&mut session, "file.new", &json!({"name":"Result","template":"empty","size":16,"newPackage":true})).unwrap();
+        session.graph_mut().unwrap().format = OutputFormat::F32;
+        let instance = NodeId(execute(&mut session, "graph.instance.add", &json!({"document":closed,"graph":"Paint"})).unwrap()["id"].as_u64().unwrap());
+        let caller_id = session.document_id;
+        execute(&mut session, "file.save", &json!({"path":caller})).unwrap();
+        execute(&mut session, "package.close", &json!({"document":closed})).unwrap();
+        file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap();
+        let mut writer = if confined {
+            Headless::confined(session, crate::AuthorizedWorkspace::new(None, Some(&root)).unwrap())
+        } else {
+            Headless::new(session, Filesystem::TrustedLocal)
+        };
+        let save_path = if confined { "saved.sbs" } else { destination.to_str().unwrap() };
+        let saved_key = destination.to_str().unwrap();
+        let prior_bytes = std::fs::read(&destination).unwrap();
+        let prior_link = std::sync::Arc::clone(&writer.session.pkg.dependencies[saved_key]);
+        let prior_reference = writer.session.pkg.graphs[0].instances().next().unwrap().package.clone();
+        let files = file_cmds::save_files_at(&writer.session, saved_key).unwrap();
+        let sidecar = files.files.keys().find(|name| *name != &files.entry && name.ends_with(".sbs")).unwrap();
+        let conflict = root.join(sidecar);
+        std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+        std::fs::write(&conflict, b"different sidecar").unwrap();
+        drop(files);
+
+        assert!(writer.save(Some(save_path)).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), prior_bytes);
+        assert!(std::sync::Arc::ptr_eq(&writer.session.pkg.dependencies[saved_key], &prior_link));
+        assert_eq!(writer.session.pkg.graphs[0].instances().next().unwrap().package, prior_reference);
+
+        std::fs::remove_file(conflict).unwrap();
+        drop(prior_link);
+
+        writer.save(Some(save_path)).unwrap();
+        let committed = std::fs::read(&destination).unwrap();
+        let dependency_count = writer.session.pkg.dependencies.len();
+        writer.save(None).unwrap();
+
+        assert_eq!(std::fs::read(&destination).unwrap(), committed);
+        assert_eq!(writer.session.pkg.dependencies.len(), dependency_count);
+
+        let saved_document = writer.session.document_id;
+        let mut session = writer.into_session();
+        execute(&mut session, "package.close", &json!({"document":saved_document})).unwrap();
+        session.activate_document(caller_id).unwrap();
+        let cooked_color = |session: &mut Session, node| session.cook().image(node, 0).unwrap().get(0, 0, false);
+        assert_eq!(cooked_color(&mut session, instance), initial);
+        execute(&mut session, "file.save", &json!({})).unwrap();
+
+        let mut files = formats::project::unpack(&std::fs::read(&archive).unwrap()).unwrap();
+        let original = formats::project::read_files(&files, archive.to_str().unwrap(), None, &|_| None).unwrap();
+        let leaf = original.pkg.dependencies.iter().find(|(_, package)| package.name == "Leaf").unwrap().0;
+        let prefix = formats::project::dependency_prefix(archive.to_str().unwrap());
+        let member = leaf.strip_prefix(&prefix).unwrap();
+        files.files.insert(member.to_owned(), ResourceBytes::new(formats::sbs::write_sbs(&color_package("Leaf", replacement)).unwrap()));
+        std::fs::write(&archive, files.zip().unwrap()).unwrap();
+        file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap();
+        session.activate_document(caller_id).unwrap();
+
+        assert_eq!(cooked_color(&mut session, instance), initial, "the live caller must follow the saved SBS sidecars");
+        assert!(!session.modified);
+
+        let mut reopened = Session::new(Package::new("Initial"));
+        file_cmds::open_file(&mut reopened, caller.to_str().unwrap()).unwrap();
+
+        assert!(reopened.load_warnings.is_empty(), "{:?}", reopened.load_warnings);
+        let reopened_instance = reopened.graph().unwrap().nodes[0].id;
+        assert_eq!(cooked_color(&mut reopened, reopened_instance), initial);
+        let saved = destination.to_str().unwrap();
+        let middle = &session.pkg.dependencies[saved].graphs[0].instances().next().unwrap().package;
+        let leaf = &session.pkg.dependencies[middle].graphs[0].instances().next().unwrap().package;
+        assert!(std::path::Path::new(middle).is_file());
+        assert!(std::path::Path::new(leaf).is_file());
+        assert_eq!(middle, &reopened.pkg.dependencies[saved].graphs[0].instances().next().unwrap().package);
+        assert_eq!(leaf, &reopened.pkg.dependencies[middle].graphs[0].instances().next().unwrap().package);
+
+        let middle_snapshot = std::sync::Arc::downgrade(&session.pkg.dependencies[middle]);
+        let leaf_snapshot = std::sync::Arc::downgrade(&session.pkg.dependencies[leaf]);
+        execute(&mut session, "package.closeAll", &json!({"discard":true})).unwrap();
+
+        assert!(middle_snapshot.upgrade().is_none());
+        assert!(leaf_snapshot.upgrade().is_none());
+    }
+
+    #[test]
+    fn confined_sbs_save_uses_committed_sidecars() {
+        check_saved_sbs_sidecars(true);
+    }
+
+    #[test]
+    fn trusted_sbs_save_uses_committed_sidecars() {
+        check_saved_sbs_sidecars(false);
+    }
+
     #[test]
     fn headless_png_renders_the_material_assigned_to_a_mesh_group() {
         let session = materialcraft_engine::new_session();

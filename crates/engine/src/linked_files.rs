@@ -108,6 +108,42 @@ impl crate::Session {
         self.record_saved_copy(path, None);
     }
 
+    /// Publish an SBS and the dependencies written beside it without reading from the host.
+    pub fn record_saved_sbs(&mut self, path: &str, mut dependency_paths: BTreeMap<String, String>) {
+        use materialcraft_formats::project::remap_package_references;
+        use std::path::{MAIN_SEPARATOR_STR, Path};
+
+        if dependency_paths.is_empty() {
+            self.record_saved_header(path);
+            return;
+        }
+
+        // The destination was resolved before saving; use the committed filenames directly
+        let folder = Path::new(path).parent().unwrap_or(Path::new(""));
+        for filename in dependency_paths.values_mut() {
+            *filename = folder.join(filename.replace('/', MAIN_SEPARATOR_STR)).to_string_lossy().into_owned();
+        }
+
+        for (source, destination) in &dependency_paths {
+            if let Some(source) = self.pkg.dependencies.get(source) {
+                let mut snapshot = source.as_ref().clone();
+                snapshot.dependencies.clear();
+                remap_package_references(&mut snapshot, &dependency_paths);
+                snapshot.format_version = Some(materialcraft_formats::sbs::output_format_version(snapshot.format_version.as_deref()).to_owned());
+                self.linked_sources.insert(destination.clone(), Arc::new(snapshot));
+            }
+        }
+
+        // Future refreshes of the open source must keep the same links as its saved root
+        remap_package_references(&mut self.pkg, &dependency_paths);
+        self.update_saved_header(path);
+        let modified = self.modified;
+        let changed = self.replace_saved_link(path);
+        self.refresh_links_from(changed);
+        self.modified = modified;
+        self.library_installed();
+    }
+
     fn update_saved_header(&mut self, path: &str) {
         if let Some(version) = self.pkg.format_version.as_deref()
             && path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(materialcraft_formats::sbs::SBS_EXT))
