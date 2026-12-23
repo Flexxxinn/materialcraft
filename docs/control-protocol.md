@@ -228,7 +228,7 @@ the read).
 | `graph.node.info` | `{id}` returns `{text}` describing a main-graph node without changing the document or node clipboard |
 | `graph.instance.add` | `{document or package, graph, function?: FunctionGraphTarget, at?, snapToGrid?, connectFrom? or connectTo?: {node, port, instancePort}}` adds a linked graph instance from an open or library package; requires a source output and rejects dependency cycles. Material graph connections use the existing node and port plus the selected instance port, and are part of the same undo step as insertion |
 | `package.activate` | `{document}` activates an open package while retaining each package's selection, views and undo history |
-| `package.close` / `package.closeAll` | `{document?, discard?}` / `{discard?}` closes one/all packages; modified packages require explicit discard |
+| `package.close` / `package.closeAll` | `{document?, discard?}` / `{discard?}` closes one/all packages; modified packages require explicit discard. In confined automation, omit `discard: true` for `package.close` and save modified packages before closing them individually. |
 | `folder.create` / `folder.rename` / `folder.remove` | `{parent?, name?}` / `{folder, name}` / `{folder}` edits SBS folders, including empty folders; removal includes descendants and supports undo |
 | `explorer.copy` / `explorer.paste` | `{graph? index, folder?}` / `{folder?}` copies a graph, folder subtree, or package contents and pastes into a folder or the package root; internal references follow the copies |
 | `explorer.move` | `{graph? index, folder?, parent?}` moves a graph or folder within the active package and updates local graph references |

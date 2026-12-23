@@ -102,6 +102,32 @@ mod end_merge_tests {
     }
 
     #[test]
+    fn confined_single_package_discard_preserves_open_documents() {
+        let mut session = materialcraft_engine::new_session();
+        let original = session.document_id;
+        materialcraft_engine::execute(&mut session, "file.newPackage", &json!({"name": "Second"})).unwrap();
+        let second = session.document_id;
+        session.modified = true;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = crate::AuthorizedWorkspace::new(Some(directory.path()), None).unwrap();
+        let mut agent = Headless::confined(session, workspace);
+        let before = agent.session.inspect_documents();
+
+        let error = agent.command_run("package.close", json!({"document": second, "discard": true})).unwrap_err();
+
+        assert!(error.to_string().contains("discarding a single package"));
+        assert_eq!(agent.session.inspect_documents(), before);
+
+        agent.command_run("package.close", json!({"document": original})).unwrap();
+        assert_eq!(agent.session.document_id, second);
+        assert!(agent.session.modified);
+
+        let mut trusted = Headless::new(agent.into_session(), Filesystem::TrustedLocal);
+        trusted.command_run("package.close", json!({"discard": true})).unwrap();
+        assert!(!trusted.session.has_package());
+    }
+
+    #[test]
     fn saving_a_link_updates_only_its_callers_after_a_successful_headless_write() {
         use materialcraft_engine::{file_cmds, formats::sbs};
 
