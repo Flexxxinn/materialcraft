@@ -1,5 +1,5 @@
 //! In-memory projects authored here to exercise the archive reader and writer together.
-use materialcraft_core::{Graph, GraphInstance, Package, ResourceBytes};
+use materialcraft_core::{FunctionGraph, Graph, GraphInstance, GraphKind, Package, ResourceBytes, Value};
 use materialcraft_formats::{
     project::{self, ProjectFiles},
     sbs,
@@ -62,6 +62,67 @@ fn archived_root_to_folder_move_preserves_the_recovered_graph_identity() {
     assert!(copy.warnings.is_empty(), "{:?}", copy.warnings);
     assert_eq!(instance.graph, "Moved/Material");
     assert_eq!(copy.pkg.dependencies[&instance.package].graph_by_name(&instance.graph).unwrap().1.folder, "Moved");
+}
+
+fn check_archived_graph_kind_recovery(kind: GraphKind) {
+    let mut caller = Package::new("Caller");
+    let mut graph = Graph::new("Target");
+    let instance = GraphInstance {
+        package: "links/source.sbs".into(),
+        graph: "Source".into(),
+        label: String::new(),
+        inputs: vec![],
+        outputs: vec![],
+        defaults: Default::default(),
+    };
+    let node = graph.add_node("graph_instance", [0.; 2]);
+    graph.node_mut(node).unwrap().instance = Some(instance.clone());
+    let mut function = FunctionGraph::default();
+    function.output = Some(function.add("instance", &[], None));
+    function.nodes[0].instance = Some(instance);
+    graph.seed_function = Some(function);
+    caller.graphs.push(graph);
+
+    let mut source = Package::new("Source");
+    let mut moved = Graph::new("Source");
+    moved.folder = "Moved".into();
+    if kind == GraphKind::Function {
+        moved.function = Some(FunctionGraph::constant(Value::Int(1)));
+    }
+    source.graphs.push(moved);
+    let files = ProjectFiles {
+        entry: project::SBS_ENTRY.into(),
+        files: BTreeMap::from([
+            (project::SBS_ENTRY.into(), ResourceBytes::new(sbs::write_sbs(&caller).unwrap())),
+            ("links/source.sbs".into(), ResourceBytes::new(sbs::write_sbs(&source).unwrap())),
+        ]),
+    };
+
+    let opened = project::read(&files.zip().unwrap(), "caller.mcraft").unwrap();
+    let saved = ProjectFiles::build(&opened.pkg, "copy.mcraft", true).unwrap();
+    let copy = project::read(&saved.zip().unwrap(), "copy.mcraft").unwrap();
+
+    for read in [opened, copy] {
+        let graph = read.pkg.graph_by_name("Target").unwrap().1;
+        let material = graph.nodes[0].instance.as_ref().unwrap();
+        let function = graph.seed_function.as_ref().unwrap().nodes[0].instance.as_ref().unwrap();
+        let (compatible, incompatible) = if kind == GraphKind::Material { (material, function) } else { (function, material) };
+        assert_eq!(compatible.graph, "Moved/Source");
+        assert_eq!(incompatible.graph, "Source");
+        assert_eq!(compatible.package, incompatible.package);
+        assert_eq!(read.pkg.dependencies[&compatible.package].graph_by_name(&compatible.graph).unwrap().1.kind(), kind);
+        assert!(read.warnings.iter().any(|warning| warning.contains("Could not resolve graph `Source`")), "{:?}", read.warnings);
+    }
+}
+
+#[test]
+fn archived_material_move_preserves_incompatible_function_reference() {
+    check_archived_graph_kind_recovery(GraphKind::Material);
+}
+
+#[test]
+fn archived_function_move_preserves_incompatible_material_reference() {
+    check_archived_graph_kind_recovery(GraphKind::Function);
 }
 
 #[test]
