@@ -681,7 +681,7 @@ mod tests {
         h
     }
 
-    // Find the thin resting thumb in the actual panel, independent of its toolbar height and row count.
+    // Find the thin resting thumb in the actual panel, independent of its toolbar height and row count
     fn idle_thumb(h: &egui_kittest::Harness<'_, MaterialCraftApp>, body: egui::Rect) -> egui::Rect {
         fn find(shape: &egui::Shape, body: egui::Rect) -> Option<egui::Rect> {
             match shape {
@@ -731,7 +731,9 @@ mod tests {
         let press = thumb.center() - vec2(inset, 0.0);
         drag_in_dock(h, press);
         let after = bounds(h);
+
         assert!((after.width() - before.width()).abs() < 1.0, "Resized from {before:?} to {after:?}, thumb {thumb:?}, press {press:?}");
+
         let moved = idle_thumb(h, after);
         assert!(moved.top() > thumb.top() + 5.0, "Thumb stayed at {thumb:?} -> {moved:?}, press {press:?}");
     }
@@ -762,7 +764,7 @@ mod tests {
     fn library_category_thumb_scrolls_beside_the_inner_divider() {
         use egui_kittest::kittest::{By, Queryable};
 
-        // Overflow the tree but keep Blurs visible on both sides of the drag.
+        // Overflow the tree but keep Blurs visible on both sides of the drag
         let mut h = overflow_window(1.0);
         h.state_mut().ui.library_expanded.extend([String::from("Filters"), String::from("Functions")]);
         h.run_steps(6);
@@ -771,11 +773,12 @@ mod tests {
         let before = h.get(tree.clone()).rect();
         let blurs = h.get(row.clone()).rect();
 
-        // At the top of the list the thumb starts at the top right. Measure the row's movement directly.
+        // Measure row movement from a drag on the thumb at the top right
         let press = before.right_top() + vec2(-1.0, blurs.height() * 0.5);
         drag_in_dock(&mut h, press);
         let after = h.get(tree).rect();
         let moved = h.get(row).rect();
+
         assert!((after.width() - before.width()).abs() < 1.0, "Resized from {before:?} to {after:?}, press {press:?}");
         assert!(moved.top() < blurs.top() - 5.0, "Blurs stayed at {blurs:?} -> {moved:?}, press {press:?}");
     }
@@ -806,6 +809,7 @@ mod tests {
         let before = h.state().ui.dock.body_rect(Panel::Explorer).unwrap();
         drag_in_dock(&mut h, egui::pos2(before.right() + 1.0, before.center().y));
         let after = h.state().ui.dock.body_rect(Panel::Explorer).unwrap();
+
         assert!(after.width() > before.width() + 5.0, "{before:?} -> {after:?}");
     }
 

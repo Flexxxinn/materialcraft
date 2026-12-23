@@ -45,10 +45,10 @@ impl crate::Session {
     /// library entries and the members just read from this archive over a filesystem lookup.
     pub(crate) fn reload_file_links(&mut self, read: &mut SbsRead, owner: &str) -> BTreeSet<String> {
         self.seed_file_links(&mut read.pkg, Some(owner));
-        let open: BTreeSet<_> = self.open_packages().into_iter().filter_map(|(_, _, path, _)| path).chain([owner]).collect();
+        let open: BTreeSet<_> = self.open_packages().into_iter().filter_map(|(_, _, path, _)| path).chain([owner]).map(str::to_owned).collect();
         let members: Vec<_> = open.iter().map(|path| materialcraft_formats::project::dependency_prefix(path)).collect();
-        // The resolver installs an archive's members into vacant slots. Keeping a closed
-        // archive's old members here would mix its new entry graph with the previous contents.
+
+        // Vacant-slot installation requires discarding cached members of closed archives
         read.pkg.dependencies.retain(|path, _| {
             open.contains(path.as_str())
                 || path.starts_with("sbs://")
@@ -57,7 +57,7 @@ impl crate::Session {
         });
         read.warnings.extend(self.load_file_links(&mut read.pkg, Some(owner)));
 
-        // A missing file must not reappear when the shared snapshots are attached again.
+        // A missing file must not reappear when the shared snapshots are attached again
         let mut changed = BTreeSet::new();
         for path in crate::linked_packages::reachable(&read.pkg, &read.pkg.dependencies) {
             let previous = self.linked_sources.get(path);
@@ -68,7 +68,24 @@ impl crate::Session {
                     self.linked_sources.remove(path);
                 }
             }
+
+            if !open.contains(path) && !path.contains("://") {
+                // A reloaded closed archive owns only the members returned by its new read
+                let prefix = materialcraft_formats::project::dependency_prefix(path);
+                let obsolete: Vec<_> = self
+                    .linked_sources
+                    .range(prefix.clone()..)
+                    .take_while(|(key, _)| key.starts_with(&prefix))
+                    .filter(|(key, _)| !read.pkg.dependencies.contains_key(*key))
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for key in obsolete {
+                    self.linked_sources.remove(&key);
+                    changed.insert(key);
+                }
+            }
         }
+
         changed
     }
 
@@ -88,7 +105,7 @@ impl crate::Session {
     /// not trigger catalog reads or use the workspace-relative name as a cache key.
     pub fn record_saved_header(&mut self, path: &str) {
         self.update_saved_header(path);
-        self.record_saved_copy(path);
+        self.record_saved_copy(path, None);
     }
 
     fn update_saved_header(&mut self, path: &str) {
@@ -116,15 +133,47 @@ impl crate::Session {
         changed
     }
 
-    pub(crate) fn record_saved_copy(&mut self, path: &str) {
-        if self.linked_sources.contains_key(path) {
-            let modified = self.modified;
-            let changed = self.replace_saved_link(path);
-            self.refresh_links_from(changed);
-            // The source may itself depend on the copy. Invalidate its cook without changing its saved state.
-            self.modified = modified;
-            self.library_installed();
-        }
+    fn remove_archive_members(&mut self, path: &str) {
+        let prefix = materialcraft_formats::project::dependency_prefix(path);
+        self.linked_sources.retain(|key, _| !key.starts_with(&prefix));
+    }
+
+    pub(crate) fn record_saved_copy(&mut self, path: &str, archive: Option<Package>) {
+        let Some(previous) = self.linked_sources.get(path) else { return };
+
+        let modified = self.modified;
+        let changed = if let Some(mut snapshot) = archive {
+            // The archive omits instance labels and defaults restored by the live registry
+            let prefix = materialcraft_formats::project::dependency_prefix(path);
+            let members = || self.linked_sources.range(prefix.clone()..).take_while(|(key, _)| key.starts_with(&prefix));
+            if previous.name == snapshot.name && previous.resources == snapshot.resources && members().map(|(key, _)| key).eq(snapshot.dependencies.keys()) {
+                // Unreferenced private aliases still have their serialized interfaces
+                for (key, member) in &mut snapshot.dependencies {
+                    if self.linked_sources.get(key) != Some(member) {
+                        crate::linked_packages::interfaces(Arc::make_mut(member), &self.linked_sources);
+                    }
+                }
+                crate::linked_packages::interfaces(&mut snapshot, &self.linked_sources);
+
+                if previous.graphs == snapshot.graphs && members().eq(snapshot.dependencies.iter()) {
+                    return;
+                }
+            }
+
+            self.remove_archive_members(path);
+            self.linked_sources.append(&mut snapshot.dependencies);
+            self.linked_sources.insert(path.to_owned(), Arc::new(snapshot));
+
+            BTreeSet::from([path.to_owned()])
+        } else {
+            self.replace_saved_link(path)
+        };
+
+        self.refresh_links_from(changed);
+
+        // A source that depends on the copy needs a fresh cook but no saved-state change
+        self.modified = modified;
+        self.library_installed();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -191,6 +240,9 @@ impl crate::Session {
     /// A discarded document can change the entire chain of links below it.
     pub(crate) fn reload_closed_source(&mut self, path: &str) {
         let changed = BTreeSet::from([path.to_string()]);
+
+        // A member can change in place without changing its archive key
+        self.remove_archive_members(path);
         self.linked_sources.remove(path);
         self.pkg.dependencies.remove(path);
         for document in self.documents.values_mut() {
@@ -200,7 +252,8 @@ impl crate::Session {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use crate::linked_packages::reachable;
-            // Only the affected source and its new dependencies need disk reads.
+
+            // Only the affected source and its new dependencies need disk reads
             if self.open_packages().into_iter().any(|(_, package, _, _)| reachable(package, &self.linked_sources).any(|file| file == path)) {
                 let mut package = Package { dependencies: self.linked_sources.clone(), ..Default::default() };
                 for warning in self.load_sources(&mut package, None, vec![path.to_owned()]) {
@@ -287,8 +340,9 @@ fn resolve_with_catalog(
     while let Some((key, paths)) = work.pop() {
         let caller_path = key.as_deref().or(owner);
         let mut moved = BTreeMap::new();
+        let mut rejected = BTreeSet::new();
         for path in paths.into_iter().rev() {
-            if visited.contains(&path) || moved.contains_key(&path) {
+            if visited.contains(&path) || moved.contains_key(&path) || rejected.contains(&path) {
                 continue;
             }
 
@@ -308,6 +362,9 @@ fn resolve_with_catalog(
                 {
                     warnings.push(warning);
                 }
+
+                // Compatibility covers every instance in this caller, but another caller may match
+                rejected.insert(path);
                 continue;
             };
 
@@ -389,6 +446,7 @@ mod tests {
         for version in ["1.2.3.4", "a.b.c", "99.0.0"] {
             session.pkg.format_version = Some(version.into());
             session.record_saved_header("source.SBS");
+
             assert_eq!(session.pkg.format_version.as_deref(), Some(materialcraft_formats::sbs::output_format_version(Some(version))));
         }
     }
@@ -434,6 +492,7 @@ mod tests {
                 assert_eq!(path, "new");
                 Ok(materialcraft_formats::sbs::SbsRead { pkg: Package::new(path), warnings: vec![] })
             });
+
             assert!(report.is_empty(), "{report:?}");
             assert_eq!(calls.get(), 1);
             assert!(package.dependencies.contains_key("new"));
@@ -448,6 +507,7 @@ mod tests {
             calls.set(calls.get() + 1);
             Err(std::io::Error::other("missing"))
         });
+
         assert_eq!(calls.get(), MAX_DEPENDENCY_READS);
         assert!(report.last().unwrap().contains("dependency read limit"));
     }

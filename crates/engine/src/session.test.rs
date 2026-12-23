@@ -338,6 +338,7 @@ fn failed_package_edits_restore_the_header_in_active_and_inactive_documents() {
             pkg.format_version = None;
             Err(crate::EngineError::Other("failed".into()))
         });
+
         assert!(result.is_err());
         assert_eq!(session.package(original).unwrap().format_version.as_deref(), Some("0.1.3"));
     }
@@ -402,6 +403,7 @@ mod group_tests {
             s.pkg.format_version = None;
             Err(EngineError::Other("boom".into()))
         });
+
         assert!(r.is_err());
         assert_eq!(s.pkg.format_version.as_deref(), Some("0.1.3"));
         assert_eq!(s.history().len(), base);

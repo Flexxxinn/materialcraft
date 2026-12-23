@@ -57,6 +57,7 @@ mod open_guard_tests {
         let mut session = materialcraft_engine::new_session();
         session.load_warnings.push("Missing linked graph".into());
         let app = MaterialCraftApp::headless(session, UiState::default());
+
         assert!(app.ui.dock.is_open(crate::docking::Panel::Console));
         assert!(app.toasts.iter().any(|toast| !toast.error));
     }

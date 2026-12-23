@@ -1,6 +1,9 @@
 //! The command line as clap derive types. Values arrive typed, so the commands never validate a
 //! string; what clap can't say alone is a [`UsageError`], printed and exited like clap's own.
 
+mod bad_output_space;
+
+use bad_output_space::BadOutputSpace;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -396,10 +399,6 @@ pub(crate) struct ExportArgs {
     pub(crate) displacement_scale: Option<f64>,
 }
 
-#[derive(Debug, PartialEq, thiserror::Error)]
-#[error("expected an output identifier followed by =srgb, =linear or =raw")]
-struct BadOutputSpace;
-
 fn output_space(s: &str) -> Result<Assignment, BadOutputSpace> {
     let (id, space) = s.rsplit_once('=').filter(|(id, _)| !id.is_empty()).ok_or(BadOutputSpace)?;
     let space = materialcraft_engine::ColorSpace::from_id(space).ok_or(BadOutputSpace)?;
@@ -697,6 +696,7 @@ impl Command {
                     if !a.output_id.is_empty() && !a.output_id.contains(&entry.id) {
                         return Err(("export", UsageError::UnselectedOutput(entry.id.clone())));
                     }
+
                     if !seen.insert(&entry.id) {
                         return Err(("export", UsageError::DuplicateOutputSpace(entry.id.clone())));
                     }

@@ -65,7 +65,7 @@ fn read_trusted(path: &str) -> Result<Vec<u8>, AutomationError> {
 }
 
 fn publish_selected_document(file: materialcraft_engine::formats::StagedFile, textures: &[String]) -> Result<(), AutomationError> {
-    // A competing document can reference the same content-addressed textures. Unlinking them could break it.
+    // Preserve content-addressed textures that a competing document may reference
     file.publish_new().map_err(|error| AutomationError::Io(format!("{error}. Textures already published by this export: {}", json!(textures))))
 }
 
@@ -207,8 +207,8 @@ impl Headless {
         let (destination, workspace_write) = match &self.fs {
             Filesystem::Workspace(workspace) => {
                 let (destination, writer, save_path) = workspace.save_destination(&path)?;
-                // Resolving the workspace root can leave a "." component. Match the caller's
-                // absolute cache key without resolving the authorized path again on the host.
+
+                // Remove the workspace root's dot component without another host path lookup
                 let destination: std::path::PathBuf = destination.components().collect();
                 (destination.to_string_lossy().into_owned(), Some((writer, save_path)))
             }
@@ -251,10 +251,12 @@ impl Headless {
             }
             files.xml().map_err(|error| bad(error.to_string()))?.len()
         };
+
         // The workspace has already resolved and authorized its destination
         let local = if self.trusted() { std::fs::canonicalize(&destination).ok() } else { None };
         let saved = local.as_deref().and_then(Path::to_str).unwrap_or(&destination);
-        // Refresh the open document under its new resolved identity, then return the caller's path.
+
+        // Refresh links at the resolved identity before restoring the caller's path
         self.session.path = Some(saved.to_owned());
         self.session.record_saved_header(saved);
         self.session.path = Some(path.clone());
@@ -300,7 +302,8 @@ impl Headless {
             staged.push((path, output, selected));
             Ok(())
         };
-        // Stop the encoder immediately while preserving the caller's original filesystem error.
+
+        // Stop the encoder immediately while preserving the caller's original filesystem error
         let mut file_error = None;
         let report = materialcraft_engine::material_bake::export_to(
             &self.session,
@@ -317,6 +320,7 @@ impl Headless {
         if let Some(error) = file_error {
             return Err(error);
         }
+
         let mut report = report?;
         let mut written = Vec::new();
         for (path, output, selected) in staged {

@@ -28,16 +28,19 @@ mod end_merge_tests {
             let count = || std::fs::read_dir(&folder).unwrap().count();
             let before = count();
             let error = run(&params).unwrap_err();
+
             assert!(error.contains("material.mtlx"), "{error}");
             assert_eq!(std::fs::read(&document).unwrap(), full);
             assert_eq!(count(), before, "refused selection left new textures or staging files");
 
             std::fs::remove_file(&document).unwrap();
             run(&params).unwrap();
+
             assert_ne!(std::fs::read(&document).unwrap(), full);
             params["outputs"] = serde_json::Value::Null;
             params["size"] = serde_json::Value::Null;
             run(&params).unwrap();
+
             assert_eq!(std::fs::read(&document).unwrap(), full);
         }
     }
@@ -59,17 +62,19 @@ mod end_merge_tests {
         assert_eq!(std::fs::read(&document).unwrap(), prior);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "a known conflict must not publish textures");
 
-        // A document can also appear after the batch check. Its textures can have the same hashed names.
+        // A document can also appear after the batch check. Its textures can have the same hashed names
         let texture = dir.path().join("basecolor-shared.png");
         std::fs::write(&texture, b"shared").unwrap();
         let staged = materialcraft_engine::formats::StagedFile::write(&document, b"selection").unwrap();
         let error = crate::headless::publish_selected_document(staged, &[texture.display().to_string()]).unwrap_err();
+
         assert!(error.to_string().contains("basecolor-shared.png"), "{error}");
         assert_eq!(std::fs::read(&texture).unwrap(), b"shared");
         assert_eq!(std::fs::read(&document).unwrap(), prior);
 
         params["outputs"] = serde_json::Value::Null;
         headless.export(&params).unwrap();
+
         assert!(std::fs::read_to_string(document).unwrap().contains("<open_pbr_surface"));
     }
 
@@ -83,12 +88,15 @@ mod end_merge_tests {
         session.load_warnings.push("ordinary warning".into());
         let mut trusted = Headless::new(session, Filesystem::TrustedLocal);
         let trusted_warnings = trusted.inspect()["package"]["warnings"].clone();
+
         assert_eq!(trusted_warnings, json!(["ordinary warning"]));
 
         let workspace = crate::AuthorizedWorkspace::new(Some(directory.path()), None).unwrap();
         let mut agent = Headless::confined(trusted.into_session(), workspace);
         let report = agent.open(path).unwrap();
+
         assert_eq!(report["package"]["warnings"], trusted_warnings);
+
         let mut denied = Headless::new(agent.into_session(), Filesystem::Denied);
         assert_eq!(denied.inspect()["package"]["warnings"], json!(["ordinary warning"]));
     }
@@ -108,6 +116,7 @@ mod end_merge_tests {
             session.load_warnings.push("unrelated import error".into());
             file_cmds::open_file(&mut session, &key).unwrap();
             let mut denied = Headless::new(session, Filesystem::Denied);
+
             assert!(denied.save(None).is_err());
             assert_eq!(denied.session.pkg.format_version.as_deref(), Some("0.1.3"));
 
@@ -119,6 +128,7 @@ mod end_merge_tests {
             };
             writer.save(confined.then_some("source.sbs")).unwrap();
             let mut saved = writer.into_session();
+
             assert_eq!(saved.pkg.format_version.as_deref(), Some(schema));
             saved.activate_document(0).unwrap();
             assert_eq!(saved.load_warnings, ["unrelated import error"]);
@@ -154,6 +164,7 @@ mod end_merge_tests {
         writer.save(Some("source.sbs")).unwrap();
         let mut saved = writer.into_session();
         let cached = &saved.package(0).unwrap().dependencies[&key];
+
         assert_eq!(cached.graphs[0].name, "Replacement");
         assert_eq!(cached.format_version.as_deref(), Some(sbs::output_format_version(None)));
         saved.activate_document(0).unwrap();

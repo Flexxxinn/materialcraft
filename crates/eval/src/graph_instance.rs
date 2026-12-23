@@ -95,7 +95,7 @@ pub(crate) async fn cook_instance<'a>(
         }
     }
     for ((port, input), &key) in input_ports.iter().zip(inputs).zip(input_keys) {
-        // A stored argument drives its bridge even when the same port has a wire.
+        // A stored argument drives its bridge even when the same port has a wire
         if let Some(expected) = port.value_type
             && (node.params.contains_key(&port.id) || node.bindings.contains_key(&port.id) || node.functions.contains_key(&port.id))
             && let Some(value) = params.get(&port.id)
@@ -103,10 +103,12 @@ pub(crate) async fn cook_instance<'a>(
             if materialcraft_core::ValueType::of(value) != Some(expected) {
                 return Err(format!("input `{}` requires {}", port.id, expected.label()));
             }
+
             source_options.overrides.insert(port.id.clone(), value.clone());
             source_options.literal_inputs.retain(|name| name != &port.id);
             continue;
         }
+
         let Some((output, source_base)) = input else { continue };
         if matches!(output, NodeOutput::Device(_)) {
             source_options.device_inputs.insert(port.id.clone(), ((*output).clone(), key));
@@ -114,6 +116,7 @@ pub(crate) async fn cook_instance<'a>(
             source_options.input_bases.insert(port.id.clone(), *source_base);
             continue;
         }
+
         if let Some((image, texture_format)) = output.texture(source_base.format) {
             source_options.inputs.insert(port.id.clone(), image.clone());
             source_options.input_formats.insert(port.id.clone(), texture_format);
@@ -152,7 +155,8 @@ pub(crate) async fn cook_instance<'a>(
             if cooked.preview_sampling.is_some() {
                 keys.push(result.key);
             }
-            // Images carry their source properties across the boundary. The caller owns the random seed.
+
+            // Keep the source image properties and the caller’s seed
             let port_base = crate::ResolvedBaseParameters { seed: base.seed, ..result.base };
             Ok((output.clone(), port_base))
         })

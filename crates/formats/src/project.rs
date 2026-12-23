@@ -137,7 +137,8 @@ pub fn read_files(
     let mut packages = BTreeMap::new();
     let mut warnings = Vec::new();
     let mut root_referenced = false;
-    // Cache rejected candidates too. A different caller may need a different graph in the same file
+
+    // Another caller may need a graph in a previously rejected candidate
     let mut candidates = BTreeMap::new();
     while let Some((file, mut read)) = pending.pop_first() {
         warnings.append(&mut read.warnings);
@@ -148,11 +149,12 @@ pub fn read_files(
             }
 
             let Ok(original) = resolve(&file, &reference) else {
-                // A bad reference is isolated from valid members. Invalid ZIP entries still reject the archive
+                // Isolate invalid references after ZIP entries have been validated
                 warnings.push(format!("Ignored invalid archived dependency `{reference}` in `{file}`"));
                 names.insert(reference.clone(), format!("{prefix}{reference}"));
                 continue;
             };
+
             // Keep even a missing reference private to this archive
             names.insert(reference.clone(), format!("{prefix}{original}"));
             let Some(target) = members.find(&original, &file) else {

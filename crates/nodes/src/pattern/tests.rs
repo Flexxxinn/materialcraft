@@ -2352,8 +2352,7 @@ fn streamed_analytic_draws_keep_the_accumulated_pixels_and_bounded_work() {
 
 #[test]
 fn mixed_shapes_stream_in_raster_order_and_charge_deferred_draws() {
-    // Each inner iteration draws a pyramid before its squares. Raster order puts
-    // all the squares first, including those in the final partial chunk.
+    // Raster order draws all the squares before the pyramids despite their encounter order
     let mut graph = nested_square_draws(24);
     let pyramid = graph.add(PatternNodeKind::Quadrant).unwrap();
     graph.nodes[8].children[0] = Some(pyramid);
@@ -2363,26 +2362,29 @@ fn mixed_shapes_stream_in_raster_order_and_charge_deferred_draws() {
 
     let retained = render_with_visit_limit(&graph, 1024).unwrap().remove(0);
     let streamed = render_with_visit_limit(&graph, 64).unwrap().remove(0);
+
     assert_eq!(streamed.data(), retained.data());
     assert!(streamed.data().iter().any(|value| *value > 1.0));
 
-    // Reverse the ranks. The repeated draws now have to wait for the last square.
+    // Reversed ranks make the repeated draws wait for the last square
     graph.nodes[9].parameters.insert("patterntype".into(), Value::Int(8));
     graph.nodes[10].parameters.insert("patterntype".into(), Value::Int(2));
+
     assert!(render_with_visit_limit(&graph, 64).unwrap_err().contains("execution budget"));
 }
 
 #[test]
 fn deferred_cache_hits_leave_fresh_streamed_draws_credited() {
     let mut graph = nested_square_draws(1);
-    // Spend the cached streaming allowance on repeated squares first.
+
+    // Spend the cached streaming allowance on repeated squares first
     let primer = graph.add(PatternNodeKind::Iterate).unwrap();
     let square = graph.add(PatternNodeKind::Quadrant).unwrap();
     graph.nodes[7].children[0] = Some(primer);
     graph.nodes[10].children[1] = Some(square);
     graph.nodes[10].parameters.insert("numberadded".into(), Value::Int(64));
 
-    // Each remaining iteration pairs a cached pyramid with a fresh square.
+    // Each remaining iteration pairs a cached pyramid with a fresh square
     let pyramid = graph.add(PatternNodeKind::Quadrant).unwrap();
     graph.nodes[7].parameters.insert("numberadded".into(), Value::Int(21));
     graph.nodes[8].children[0] = Some(pyramid);
@@ -2399,6 +2401,7 @@ fn deferred_cache_hits_leave_fresh_streamed_draws_credited() {
 
     let retained = render_with_visit_limit(&graph, 1024).unwrap().remove(0);
     let streamed = render_with_visit_limit(&graph, 64).unwrap().remove(0);
+
     assert_eq!(streamed.data(), retained.data());
 }
 

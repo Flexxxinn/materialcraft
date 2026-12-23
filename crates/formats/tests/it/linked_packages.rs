@@ -36,11 +36,14 @@ fn archived_package_and_graph_moves_survive_repacking() {
     let files = project_with_link(&[("new/material.sbs", "Material")]);
     let opened = project::read(&files.zip().unwrap(), "caller.mcraft").unwrap();
     let instance = opened.pkg.graphs[0].instances().next().unwrap();
+
     assert_eq!(instance.package, format!("{}new/material.sbs", project::dependency_prefix("caller.mcraft")));
+
     let saved = ProjectFiles::build(&opened.pkg, "copy.mcraft", true).unwrap();
     let copy = project::read(&saved.zip().unwrap(), "copy.mcraft").unwrap();
     for read in [opened, copy] {
         assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+
         let instance = read.pkg.graphs[0].instances().next().unwrap();
         assert_eq!(instance.graph, "Moved/Material");
         assert!(read.pkg.dependencies[&instance.package].graph_by_name(&instance.graph).is_some());
@@ -56,6 +59,7 @@ fn missing_ambiguous_or_incompatible_archived_packages_keep_the_reference_withou
     ] {
         let read = project::read_files(&files, "caller.mcraft", None, &|_| panic!("unexpected external read")).unwrap();
         let instance = read.pkg.graphs[0].instances().next().unwrap();
+
         assert_eq!(instance.package, format!("{}old/material.sbs", project::dependency_prefix("caller.mcraft")));
         assert_eq!(instance.graph, "Old/Material");
         assert!(!read.pkg.dependencies.contains_key(&instance.package));

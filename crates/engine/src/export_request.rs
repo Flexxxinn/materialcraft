@@ -97,6 +97,7 @@ impl ExportRequest {
         if self.outputs.is_none() {
             return Vec::new();
         }
+
         let connected: HashSet<_> = graph.connections.iter().map(|wire| wire.to).collect();
         let mut selected = HashSet::new();
         let mut siblings = Vec::new();

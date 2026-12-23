@@ -48,12 +48,14 @@ fn reload(session: &mut Session, parameters: &Value) -> Result<Value> {
     if session.path.is_none() {
         session.recovery_origin = Some(path);
     }
+
     for warning in &read.warnings {
         session.warn(warning.clone());
     }
     session.load_warnings = read.warnings;
     session.refresh_links_from(changed);
     session.modified = false;
+
     Ok(json!({"path": session.path, "warnings": session.load_warnings}))
 }
 
@@ -61,6 +63,7 @@ fn read_package(path: &str) -> Result<Vec<u8>> {
     if path.starts_with("sbs://") {
         return materialcraft_formats::sbs::library::read(path).map_err(|error| bad("file.reload", error));
     }
+
     #[cfg(not(target_arch = "wasm32"))]
     {
         std::fs::read(path).map_err(|error| bad("file.reload", error.to_string()))
@@ -79,8 +82,20 @@ fn save_copy(session: &mut Session, parameters: &Value) -> Result<Value> {
         return Err(bad("file.saveCopyAs", "choose a local file that is not already open"));
     }
 
-    let bytes = crate::file_cmds::write_package_at(session, &path)?;
-    session.record_saved_copy(&path);
+    // A closed linked archive must follow its bundled copies after the authoring sources change
+    let (bytes, snapshot) = if crate::file_cmds::is_mcraft(&path) && session.linked_sources.contains_key(&path) {
+        crate::file_cmds::check_save_path(&path)?;
+        let files = crate::file_cmds::save_files_at(session, &path)?;
+        let read = materialcraft_formats::project::read_files(&files, &path, None, &crate::file_cmds::linked_files(&path))?;
+        let bytes = files.write_archive(std::path::Path::new(&path))?;
+
+        (bytes, Some(read.pkg))
+    } else {
+        (crate::file_cmds::write_package_at(session, &path)?, None)
+    };
+
+    session.record_saved_copy(&path, snapshot);
+
     Ok(crate::file_cmds::save_result(session, &path, bytes))
 }
 

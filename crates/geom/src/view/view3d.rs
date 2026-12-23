@@ -201,6 +201,7 @@ impl View3d {
     /// The tessellation factor nearest `value` by ratio (3 gives 4, 1.4 gives 1); 1 for a non-finite value
     pub fn nearest_tessellation(value: f32) -> f32 {
         let (coarsest, finest) = Self::TESSELLATION.into_inner();
+
         if !value.is_finite() {
             return coarsest;
         }
@@ -283,9 +284,11 @@ impl View3d {
         self.background_alpha = held(self.background_alpha, 1.0, 0.0..=1.0);
         self.render_resolution = self.render_resolution.map(|side| side.clamp(View3d::MIN_RENDER_SIDE, View3d::MAX_RENDER_SIDE));
         self.renderer_resolution = self.renderer_resolution.sanitized();
+
         if !View3d::RENDER_SCALES.contains(&self.render_scale) {
             self.render_scale = fresh.render_scale;
         }
+
         self.near_clip = held(self.near_clip, fresh.near_clip, View3d::CLIP);
         self.far_clip = held(self.far_clip, fresh.far_clip, View3d::CLIP).max(self.near_clip);
         self.ambient.color = self.ambient.color.map(|channel| held(channel, 0.0, 0.0..=1.0));

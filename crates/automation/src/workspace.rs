@@ -435,6 +435,7 @@ mod tests {
         staged.check_new().unwrap();
         let document = inside.join("material.mtlx");
         std::fs::write(&document, b"full material").unwrap();
+
         assert!(staged.publish_new().is_err());
         assert_eq!(std::fs::read(&document).unwrap(), b"full material");
         assert_eq!(std::fs::read_dir(inside).unwrap().count(), 1);

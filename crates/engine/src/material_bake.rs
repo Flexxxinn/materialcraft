@@ -147,7 +147,8 @@ pub fn export_to(s: &Session, p: &J, read: impl Fn(&str) -> Result<Vec<u8>>, emi
     };
 
     let options = MaterialOptions::from_params(graph, p, read)?;
-    // MaterialX versions its textures. Maps sharing a stem may have different extensions.
+
+    // Only unversioned maps need extension checks against same-stem siblings
     let probes = if materialx { Vec::new() } else { request.filename_probes(graph, |id, _| materialcraft_formats::safe_file_name(id)) };
     let cooked = options.cook_output_images(s, request.graph, selected, &probes)?;
     let mut report = encode_maps(graph, &cooked, &request, materialx, scale, normal_y_down, emit)?;
@@ -249,6 +250,7 @@ fn plan_maps<'a>(
                 format!("duplicate output filename `{stem}.{ext}` for `{other}` and `{identifier}`; give each output a unique identifier"),
             ));
         }
+
         if !selected {
             continue;
         }
@@ -263,10 +265,12 @@ fn plan_maps<'a>(
         if float && request.color_spaces.get(&identifier).is_some_and(|space| space.encodes_srgb()) {
             return Err(bad("file.export", format!("EXR output `{identifier}` requires linear values; omit the sRGB override or select raw or linear")));
         }
+
         let depth = if float { Depth::F32 } else { request.depth.unwrap_or(if color { Depth::U8 } else { Depth::U16 }) };
         let srgb = !float && space.encodes_srgb();
         planned.push(PlannedMap { flip_y, usage, identifier, image, stem, ext, depth, srgb });
     }
+
     Ok(planned)
 }
 

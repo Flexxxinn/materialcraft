@@ -82,6 +82,7 @@ fn moved_resource_uses_the_authorized_sibling_and_updates_its_source() {
     .unwrap();
 
     assert!(session.load_warnings.is_empty(), "{:?}", session.load_warnings);
+
     let resource = session.pkg.resource("Tile").unwrap();
     assert_eq!(resource.bytes.as_slice(), TILE);
     assert_eq!(std::path::Path::new(&resource.source), sibling);

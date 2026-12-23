@@ -422,7 +422,8 @@ impl MaterialCraftApp {
 
         commands::menu_bar(&mut app, crate::shell::modality::Modality::Free);
         app.apply_prefs();
-        // A project supplied at launch was opened before there was a window for its warnings.
+
+        // A project supplied at launch was opened before there was a window for its warnings
         crate::windows::after_open(&mut app);
 
         // A session that has not touched its 3D view starts from the saved default

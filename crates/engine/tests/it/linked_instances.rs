@@ -411,10 +411,12 @@ fn reload_reconnects_a_repaired_graph_and_respects_edits_in_an_open_source() {
     file_cmds::open_file(&mut session, caller.to_str().unwrap()).unwrap();
     let caller_id = session.document_id;
     let instance = session.graph().unwrap().nodes.iter().find(|node| node.instance.is_some()).unwrap().id;
+
     assert!(session.cook().nodes[&instance].error.is_some());
 
     std::fs::write(&linked, &original).unwrap();
     execute(&mut session, "file.reload", &json!({})).unwrap();
+
     assert!(session.load_warnings.is_empty(), "{:?}", session.load_warnings);
     assert_instance_color(&mut session, instance, [0.25, 0.5, 0.75, 1.0]);
 
@@ -423,6 +425,7 @@ fn reload_reconnects_a_repaired_graph_and_respects_edits_in_an_open_source() {
     execute(&mut session, "graph.node.param", &json!({"id":value.0, "param":"color", "value":edited})).unwrap();
     session.activate_document(caller_id).unwrap();
     execute(&mut session, "file.reload", &json!({"discard":true})).unwrap();
+
     assert_instance_color(&mut session, instance, edited);
     assert_eq!(std::fs::read(linked).unwrap(), original);
 }
@@ -455,22 +458,28 @@ fn moved_sbs_and_graph_reconnect_by_name_and_keep_the_new_paths_on_save() {
         session
     };
     let exact = reopen();
+
     assert_eq!(exact.graph().unwrap().instances().next().unwrap().graph, "Old/Source");
 
     std::fs::remove_file(old).unwrap();
     let mut recovered = reopen();
+
     assert!(recovered.load_warnings.is_empty(), "{:?}", recovered.load_warnings);
+
     let instance = recovered.graph().unwrap().instances().next().unwrap();
     assert_eq!(instance.graph, "New/Source");
     assert_eq!(std::path::Path::new(&instance.package), new.canonicalize().unwrap());
     assert_eq!(std::fs::read(&caller).unwrap(), saved);
+
     let id = recovered.graph().unwrap().nodes.iter().find(|n| n.instance.is_some()).unwrap().id;
     assert_instance_color(&mut recovered, id, [0.25, 0.5, 0.75, 1.0]);
 
     execute(&mut recovered, "file.save", &json!({})).unwrap();
     assert_eq!(std::fs::read_to_string(&new).unwrap(), replacement);
+
     let saved = std::fs::read_to_string(&caller).unwrap();
     assert!(!saved.contains("original/source.sbs") && saved.contains("New/Source"), "{saved}");
+
     let reloaded = reopen();
     assert!(reloaded.load_warnings.is_empty());
     assert_eq!(reloaded.graph().unwrap().instances().next().unwrap().graph, "New/Source");
@@ -480,7 +489,9 @@ fn moved_sbs_and_graph_reconnect_by_name_and_keep_the_new_paths_on_save() {
     std::fs::write(&converted, archive.zip().unwrap()).unwrap();
     std::fs::remove_file(&new).unwrap();
     let mut recovered = reopen();
+
     assert!(recovered.load_warnings.is_empty(), "{:?}", recovered.load_warnings);
+
     let instance = recovered.graph().unwrap().instances().next().unwrap();
     assert_eq!(std::path::Path::new(&instance.package), converted.canonicalize().unwrap());
     assert_instance_color(&mut recovered, id, [0.25, 0.5, 0.75, 1.0]);
@@ -502,7 +513,12 @@ fn scoped_recovery_requires_a_unique_matching_graph_and_respects_the_original_re
     let mut target = Package::new("Caller");
     target.graphs.push(float_graph("Target"));
     open(&mut setup, &target, caller.to_str().unwrap());
-    execute(&mut setup, "graph.instance.add", &json!({"document":0,"graph":"Original/Source"})).unwrap();
+
+    // Every instance shares the same lookup, including incompatible candidates
+    for _ in 0..4 {
+        execute(&mut setup, "graph.instance.add", &json!({"document":0,"graph":"Original/Source"})).unwrap();
+    }
+
     let saved = file_cmds::save_bytes(&setup).unwrap();
     let reads = RefCell::new(Vec::new());
     let reopen = |original: Option<&[u8]>, sibling: Option<&[u8]>| {
@@ -527,6 +543,7 @@ fn scoped_recovery_requires_a_unique_matching_graph_and_respects_the_original_re
     package.graphs[0].folder = "Moved".into();
     let unique = formats::sbs::write_sbs(&package).unwrap();
     let exact = reopen(Some(&unique), None);
+
     assert_eq!(exact.graph().unwrap().instances().next().unwrap().graph, "Moved/Source");
     assert_eq!(reads.borrow().as_slice(), std::slice::from_ref(&old));
 
@@ -548,10 +565,15 @@ fn scoped_recovery_requires_a_unique_matching_graph_and_respects_the_original_re
     package.graphs[0].name = "Different".into();
     let wrong = formats::sbs::write_sbs(&package).unwrap();
     let missing_graph = reopen(Some(&wrong), Some(&unique));
+
     assert!(missing_graph.load_warnings.iter().any(|warning| warning.contains("Original/Source")));
     assert_eq!(reads.borrow().as_slice(), std::slice::from_ref(&old));
+
     for sibling in [Some(ambiguous.as_slice()), Some(wrong.as_slice()), None] {
         let missing = reopen(None, sibling);
+
+        assert_eq!(reads.borrow().iter().filter(|file| **file == new).count(), 1, "{reads:?}");
+
         let reference = missing.graph().unwrap().instances().next().unwrap();
         assert_eq!(reference.graph, "Original/Source");
         assert_eq!(std::path::Path::new(&reference.package), old);
@@ -590,13 +612,46 @@ fn reloading_a_caller_replaces_the_graphs_inside_a_linked_archive() {
     let mut session = Session::new(Package::new("Initial"));
     file_cmds::open_file(&mut session, caller.to_str().unwrap()).unwrap();
     let instance = session.graph().unwrap().instances().next().unwrap();
+
     assert_eq!(std::path::Path::new(&instance.package), archive.canonicalize().unwrap());
+
     let node = session.graph().unwrap().nodes[0].id;
     assert!(session.cook().nodes[&node].error.is_some());
+
     std::fs::write(&archive, good).unwrap();
     execute(&mut session, "file.reload", &json!({})).unwrap();
+
     assert!(session.load_warnings.is_empty());
     assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
+
+    let prefix = formats::project::dependency_prefix(archive.canonicalize().unwrap().to_str().unwrap());
+    let mut middle = setup.package(middle_id).unwrap().clone();
+    let source_path = middle.graphs[0].instances().next().unwrap().package.clone();
+    let archive_key = archive.canonicalize().unwrap().to_string_lossy().into_owned();
+    let mut obsolete = Vec::new();
+    let mut retained_counts = Vec::new();
+    for red in [0.1, 0.2, 0.3] {
+        let old_member = session.pkg.dependencies[&archive_key].graphs[0].instances().next().unwrap().package.clone();
+        obsolete.push((old_member.clone(), std::sync::Arc::downgrade(&session.pkg.dependencies[&old_member])));
+        let (mut replacement, color_node) = source();
+        let color = [red, 0.5, 0.75, 1.0];
+        replacement.graphs[0].node_mut(color_node).unwrap().params.insert("color".into(), Value::Color(color));
+        middle.dependencies.insert(source_path.clone(), std::sync::Arc::new(replacement));
+        let updated = formats::project::ProjectFiles::build(&middle, archive.to_str().unwrap(), true).unwrap();
+        std::fs::write(&archive, updated.zip().unwrap()).unwrap();
+
+        execute(&mut session, "file.reload", &json!({})).unwrap();
+
+        assert_instance_color(&mut session, node, color);
+        retained_counts.push(session.pkg.dependencies.keys().filter(|path| path.starts_with(&prefix) && !path.ends_with("!/package.sbs")).count());
+    }
+
+    assert_eq!(retained_counts, [1, 1, 1], "only the current bundled source should remain after each reload");
+
+    for (path, member) in obsolete {
+        assert!(!session.pkg.dependencies.contains_key(&path), "obsolete member {path} survived reload");
+        assert!(member.upgrade().is_none(), "obsolete member {path} is still owned");
+    }
 }
 
 #[test]
@@ -618,6 +673,7 @@ fn incomplete_archive_opens_with_a_warning_and_keeps_the_wired_instance_disconne
     std::fs::write(&path, files.zip().unwrap()).unwrap();
     let mut cached = Session::new(Package::new("Initial"));
     file_cmds::open_file(&mut cached, path.to_str().unwrap()).unwrap();
+
     assert!(cached.load_warnings.is_empty());
 
     let missing = files.files.remove(&member).unwrap();
@@ -625,14 +681,18 @@ fn incomplete_archive_opens_with_a_warning_and_keeps_the_wired_instance_disconne
     file_cmds::open_bytes_scoped(&mut session, &files.zip().unwrap(), "caller.mcraft", &|_| panic!("read outside the archive")).unwrap();
 
     assert!(session.load_warnings.iter().any(|warning| warning.contains(&member)), "{:?}", session.load_warnings);
+
     let graph = session.graph().unwrap();
     assert_eq!(graph.connections.len(), 1);
+
     let instance = graph.nodes.iter().find(|node| node.instance.is_some()).unwrap().id;
     assert!(session.cook().nodes[&instance].error.is_some());
 
     assert_instance_color(&mut cached, instance, [0.25, 0.5, 0.75, 1.0]);
+
     std::fs::write(&path, files.zip().unwrap()).unwrap();
     let reload = execute(&mut cached, "file.reload", &json!({})).unwrap();
+
     assert!(!reload["warnings"].as_array().unwrap().is_empty());
     assert!(cached.cook().nodes[&instance].error.is_some(), "reload must discard obsolete archive members");
     assert!(cached.path.is_none(), "a broken archive must not become an in-place save target");
@@ -640,6 +700,7 @@ fn incomplete_archive_opens_with_a_warning_and_keeps_the_wired_instance_disconne
     files.files.insert(member, missing);
     std::fs::write(&path, files.zip().unwrap()).unwrap();
     execute(&mut cached, "file.reload", &json!({})).unwrap();
+
     assert!(cached.load_warnings.is_empty());
     assert_instance_color(&mut cached, instance, [0.25, 0.5, 0.75, 1.0]);
 }
@@ -664,6 +725,7 @@ fn older_link_loads_quietly_and_is_upgraded_only_when_saved_separately() {
     std::fs::write(&linked, &old).unwrap();
     let mut denied = Session::new(Package::new("Initial"));
     file_cmds::open_bytes_scoped(&mut denied, &std::fs::read(&caller).unwrap(), caller.to_str().unwrap(), &|_| None).unwrap();
+
     assert!(denied.load_warnings.iter().any(|warning| warning.contains("missing or inaccessible dependency")));
     assert!(denied.load_warnings.iter().all(|warning| !warning.contains("0.1.3")));
 
@@ -676,19 +738,25 @@ fn older_link_loads_quietly_and_is_upgraded_only_when_saved_separately() {
     let mut loaded = reopen(&caller);
 
     assert!(loaded.load_warnings.is_empty(), "{:?}", loaded.load_warnings);
+
     let linked_key = linked.canonicalize().unwrap().to_string_lossy().into_owned();
     assert_eq!(loaded.pkg.dependencies[&linked_key].format_version.as_deref(), Some("0.1.3"));
+
     let inspection = materialcraft_engine::inspect::session(&loaded, None);
     assert!(!inspection["package"]["warnings"].to_string().contains("0.1.3"));
     assert!(!inspection["log"].to_string().contains("0.1.3"));
+
     let caller_id = loaded.document_id;
     loaded.activate_document(0).unwrap();
+
     assert!(loaded.load_warnings.is_empty());
     loaded.activate_document(caller_id).unwrap();
     assert!(loaded.load_warnings.is_empty());
     assert!(!loaded.modified);
+
     let before = std::fs::read(&caller).unwrap();
     execute(&mut loaded, "file.save", &json!({})).unwrap();
+
     assert_eq!(std::fs::read_to_string(&linked).unwrap(), old);
     assert_eq!(std::fs::read(&caller).unwrap(), before);
     assert!(loaded.load_warnings.is_empty());
@@ -696,20 +764,27 @@ fn older_link_loads_quietly_and_is_upgraded_only_when_saved_separately() {
     file_cmds::open_file(&mut loaded, linked.to_str().unwrap()).unwrap();
     execute(&mut loaded, "file.save", &json!({})).unwrap();
     loaded.activate_document(caller_id).unwrap();
+
     assert!(loaded.load_warnings.is_empty());
     assert!(!loaded.modified);
+
     execute(&mut loaded, "file.reload", &json!({})).unwrap();
     assert!(loaded.load_warnings.is_empty());
+
     let mut migrated = reopen(&caller);
 
     assert_eq!(std::fs::read(&caller).unwrap(), before);
     assert!(migrated.load_warnings.is_empty(), "{:?}", migrated.load_warnings);
     assert_eq!(migrated.pkg.dependencies[&linked_key].format_version.as_deref(), Some(schema));
+
     let instance = migrated.graph().unwrap().nodes.iter().find(|node| node.def == "graph_instance").unwrap().id;
     let original = [0.25, 0.5, 0.75, 1.0];
+
     assert_instance_color(&mut migrated, instance, original);
+
     execute(&mut migrated, "graph.node.param", &json!({"id": instance, "param": "tint", "value": [0.5, 0.25, 0.75, 1.0]})).unwrap();
     assert_instance_color(&mut migrated, instance, [0.5, 0.25, 0.75, 1.0]);
+
     execute(&mut migrated, "edit.undo", &json!({})).unwrap();
     assert_instance_color(&mut migrated, instance, original);
 }
@@ -728,6 +803,7 @@ fn undo_in_active_and_inactive_documents_preserves_the_saved_schema() {
         if inactive {
             open(&mut session, &package, dir.path().join("other.sbs").to_str().unwrap());
         }
+
         assert!(session.undo_document(0).unwrap().is_some());
         assert_eq!(session.package(0).unwrap().format_version.as_deref(), Some(schema));
         assert!(session.redo_document(0).unwrap().is_some());
@@ -758,32 +834,42 @@ fn discarding_a_changed_link_and_replacing_its_dependency_refresh_transitive_sou
     let mut session = Session::new(package);
     file_cmds::open_file(&mut session, outer.to_str().unwrap()).unwrap();
     let caller = session.document_id;
+
     assert!(session.load_warnings.is_empty());
+
     let mid = &session.pkg.dependencies[middle.canonicalize().unwrap().to_str().unwrap()];
     let instance = mid.graphs[0].instances().next().unwrap();
+
     assert_eq!(std::path::Path::new(&instance.package), first.canonicalize().unwrap());
     assert_eq!(session.pkg.dependencies[&instance.package].format_version.as_deref(), Some("0.1.3"));
 
     file_cmds::open_file(&mut session, middle.to_str().unwrap()).unwrap();
     let document = session.document_id;
     execute(&mut session, "graph.node.add", &json!({"def":"uniform"})).unwrap();
-    // The replacement refers to an old folder. Recover it relative to the middle package
+
+    // Recover the stale folder relative to the middle package
     let replacement = std::fs::read_to_string(&middle).unwrap().replace("first.sbs", "old/second.sbs");
     std::fs::write(&middle, replacement).unwrap();
     session.activate_document(caller).unwrap();
     execute(&mut session, "package.close", &json!({"document":document, "discard":true})).unwrap();
+
     assert!(session.load_warnings.is_empty());
+
     let mid = &session.pkg.dependencies[middle.canonicalize().unwrap().to_str().unwrap()];
     let instance = mid.graphs[0].instances().next().unwrap();
+
     assert_eq!(std::path::Path::new(&instance.package), second.canonicalize().unwrap());
     assert_eq!(session.pkg.dependencies[&instance.package].format_version.as_deref(), Some("0.1.3"));
 
     session.activate_document(0).unwrap();
     execute(&mut session, "graph.node.add", &json!({"def":"uniform"})).unwrap();
     execute(&mut session, "file.saveCopyAs", &json!({"path":second})).unwrap();
+
     assert!(session.path.is_none() && session.modified);
+
     session.activate_document(caller).unwrap();
     let saved = &session.pkg.dependencies[second.canonicalize().unwrap().to_str().unwrap()];
+
     assert_eq!(saved.format_version.as_deref(), Some(formats::sbs::output_format_version(None)));
     assert_eq!(std::fs::read_to_string(first).unwrap(), old);
 }
@@ -804,6 +890,7 @@ fn saving_a_copy_over_a_closed_link_preserves_the_clean_origin() {
     execute(&mut session, "package.close", &json!({"document":0})).unwrap();
     let path = session.path.clone();
     let key = linked.canonicalize().unwrap().to_string_lossy().into_owned();
+
     assert!(!session.modified);
     assert_eq!(session.pkg.dependencies[&key].graphs[0].name, "Source");
 
@@ -845,10 +932,12 @@ fn discarding_a_link_restores_its_saved_contents_without_version_warnings() {
             session.activate_document(caller).unwrap();
             assert!(session.load_warnings.is_empty());
             assert_eq!(session.pkg.dependencies[&key].format_version.as_deref(), Some(expected));
+
             let id = session.graph().unwrap().nodes.iter().find(|node| node.instance.is_some()).unwrap().id;
             assert_instance_color(&mut session, id, [0.25, 0.5, 0.75, 1.0]);
         }
         session.activate_document(unrelated).unwrap();
+
         assert!(session.load_warnings.is_empty());
         assert!(!session.modified);
     }
@@ -932,4 +1021,121 @@ fn instance_constant_capture_uses_the_current_source_input_without_a_prior_cook(
     session.graph_mut().unwrap().size = [4; 2];
 
     assert_instance_color(&mut session, instance, [0.8, 0.6, 0.4, 1.0]);
+}
+
+fn linked_archive(directory: &std::path::Path) -> (Session, NodeId) {
+    let archive = directory.join("middle.mcraft");
+    let caller = directory.join("caller.sbs");
+    let (package, _) = source();
+    let mut setup = Session::new(package);
+    execute(&mut setup, "file.save", &json!({"path":directory.join("source.sbs")})).unwrap();
+
+    let mut middle = Package::new("Middle");
+    middle.graphs.push(float_graph("Paint"));
+    let middle_id = open(&mut setup, &middle, directory.join("middle.sbs").to_str().unwrap());
+    let id = execute(&mut setup, "graph.instance.add", &json!({"document":0, "graph":"Source"})).unwrap()["id"].clone();
+    execute(&mut setup, "graph.node.add", &json!({"def":"output","params":{"identifier":"color"},"connectFrom":{"node":id,"port":"color"}})).unwrap();
+    execute(&mut setup, "file.save", &json!({})).unwrap();
+    execute(&mut setup, "file.save", &json!({"path":archive})).unwrap();
+
+    let mut outer = Package::new("Caller");
+    outer.graphs.push(float_graph("Result"));
+    open(&mut setup, &outer, caller.to_str().unwrap());
+    execute(&mut setup, "graph.instance.add", &json!({"document":middle_id, "graph":"Paint"})).unwrap();
+    execute(&mut setup, "file.save", &json!({})).unwrap();
+
+    let mut session = Session::new(Package::new("Initial"));
+    file_cmds::open_file(&mut session, caller.to_str().unwrap()).unwrap();
+    let node = session.graph().unwrap().nodes[0].id;
+
+    assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
+
+    (session, node)
+}
+
+#[test]
+fn archive_discard_reloads_a_replaced_member_with_the_same_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("middle.mcraft");
+    let (mut session, node) = linked_archive(directory.path());
+    let caller = session.document_id;
+    file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap();
+    let document = session.document_id;
+    let old_member = &session.graph().unwrap().instances().next().unwrap().package;
+    let old = std::sync::Arc::downgrade(&session.pkg.dependencies[old_member]);
+    execute(&mut session, "graph.node.add", &json!({"def":"uniform"})).unwrap();
+
+    let mut files = formats::project::unpack(&std::fs::read(&archive).unwrap()).unwrap();
+    let member = files.files.keys().find(|name| **name != files.entry).unwrap().clone();
+    let (mut replacement, value) = source();
+    let color = [0.8, 0.1, 0.3, 1.0];
+    replacement.graphs[0].node_mut(value).unwrap().params.insert("color".into(), Value::Color(color));
+    files.files.insert(member, materialcraft_engine::core::ResourceBytes::new(formats::sbs::write_sbs(&replacement).unwrap()));
+    std::fs::write(&archive, files.zip().unwrap()).unwrap();
+
+    session.activate_document(caller).unwrap();
+    execute(&mut session, "package.close", &json!({"document":document, "discard":true})).unwrap();
+
+    assert_instance_color(&mut session, node, color);
+    assert!(old.upgrade().is_none());
+}
+
+#[test]
+fn archive_copy_keeps_the_saved_color_after_the_original_source_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("middle.mcraft");
+    let (mut session, node) = linked_archive(directory.path());
+    let caller = session.document_id;
+    file_cmds::open_file(&mut session, directory.path().join("middle.sbs").to_str().unwrap()).unwrap();
+    let middle = session.document_id;
+    file_cmds::open_file(&mut session, directory.path().join("source.sbs").to_str().unwrap()).unwrap();
+    let source = session.document_id;
+    let value = session.graph().unwrap().nodes.iter().find(|node| node.def == "uniform").unwrap().id;
+    let saved = [0.7, 0.1, 0.4, 1.0];
+    execute(&mut session, "graph.node.param", &json!({"id":value, "param":"color", "value":saved})).unwrap();
+
+    session.activate_document(middle).unwrap();
+    execute(&mut session, "file.saveCopyAs", &json!({"path":archive})).unwrap();
+    session.activate_document(caller).unwrap();
+
+    assert!(session.modified);
+
+    execute(&mut session, "file.save", &json!({})).unwrap();
+
+    session.activate_document(middle).unwrap();
+    execute(&mut session, "file.saveCopyAs", &json!({"path":archive})).unwrap();
+    session.activate_document(caller).unwrap();
+
+    assert!(!session.modified);
+
+    session.activate_document(source).unwrap();
+    execute(&mut session, "graph.node.param", &json!({"id":value, "param":"color", "value":[0.9,0.4,0.2,1.0]})).unwrap();
+
+    let mut reopened = Session::new(Package::new("Initial"));
+    file_cmds::open_file(&mut reopened, directory.path().join("caller.sbs").to_str().unwrap()).unwrap();
+
+    assert_instance_color(&mut reopened, node, saved);
+
+    session.activate_document(caller).unwrap();
+    assert_instance_color(&mut session, node, saved);
+}
+
+#[test]
+fn archive_open_rejected_at_the_document_limit_preserves_live_links() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("middle.mcraft");
+    let (mut session, node) = linked_archive(directory.path());
+    let caller = session.document_id;
+    let replacement = formats::project::ProjectFiles::build(&source().0, "middle.mcraft", true).unwrap();
+    std::fs::write(&archive, replacement.zip().unwrap()).unwrap();
+    while session.open_packages().len() < 64 {
+        execute(&mut session, "file.newPackage", &json!({})).unwrap();
+    }
+
+    let error = file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap_err();
+    assert!(error.to_string().contains("at most 64"));
+
+    session.activate_document(caller).unwrap();
+
+    assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
 }

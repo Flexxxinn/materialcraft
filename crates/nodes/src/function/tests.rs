@@ -146,11 +146,12 @@ fn bound_pattern_arithmetic_preserves_nested_arguments_and_shared_random_draws()
         let mut original = FunctionRandom::image(seed);
         let mut compact = original;
         let expected = program.evaluate_with_random(&context, &mut EvaluationState::default(), &mut original).unwrap();
+
         assert_eq!(bound.evaluate(&mut compact).unwrap(), (expected, None));
         assert_eq!(compact.draw().to_bits(), original.draw().to_bits());
     }
 
-    // A free read of the same mutable name and a per-visit position both need live bindings.
+    // A free read of the same mutable name and a per-visit position both need live bindings
     for (name, kind) in [("gain", ValueType::Float), ("$pos", ValueType::Float2), ("$number", ValueType::Float)] {
         let program = compile(&FunctionGraph::input(name, kind), 0).unwrap();
         assert!(PatternExpression::bind(&program, &variables, &assigned, None).is_none());
@@ -1703,6 +1704,7 @@ fn pattern_call_arguments_follow_the_returned_channels() {
     graph.output = Some(result);
     let run = |graph: &FunctionGraph| compile(graph, 31).unwrap().evaluate(&context, &mut EvaluationState::default()).unwrap();
     let draws = [0x3f34_57e6, 0x3f5a_33c2, 0x3f46_fab2].map(f32::from_bits);
+
     assert_eq!(run(&graph), Value::Float3(draws));
     assert!(!compile(&graph, 31).unwrap().reads_bound_input(|name| names.contains(&name)));
 
@@ -1710,6 +1712,7 @@ fn pattern_call_arguments_follow_the_returned_channels() {
     let next = graph.add("rand", &[one], None);
     let pair = graph.add("vector2", &[selected, next], None);
     graph.output = Some(graph.add("vector3", &[pair, args[2]], None));
+
     assert_eq!(run(&graph), Value::Float3([draws[0], draws[1], draws[0]]));
 }
 

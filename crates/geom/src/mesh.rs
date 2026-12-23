@@ -676,6 +676,7 @@ mod tests {
 
         let distinct: std::collections::HashSet<[u32; 3]> = split.positions.iter().map(|p| p.to_array().map(|x| (x + 0.0).to_bits())).collect();
         let per_triangle = (factor + 1) * (factor + 2) / 2;
+
         assert_eq!(distinct.len(), 2 * per_triangle - (factor + 1), "the seam's points differ between its copies");
     }
 

@@ -2,6 +2,11 @@ use serde_json::{Value, json};
 
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod export_host;
+#[cfg(not(target_arch = "wasm32"))]
+use export_host::ExportHost;
+
 /// One 16 px graph, New_graph, with two connected outputs: base_color (base color usage) and height
 fn app() -> MaterialCraftApp {
     let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
@@ -237,21 +242,6 @@ fn material_export_reports_missing_shader_connections_on_every_platform() {
     assert!(message.contains("custom_output"));
 }
 
-/// Drop unstarted workers until the test lets the next attempt run inline.
-#[cfg(not(target_arch = "wasm32"))]
-struct ExportHost {
-    ready: AtomicBool,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl craft_host::Jobs for ExportHost {
-    fn spawn(&self, _name: &str, job: Box<dyn FnOnce() + Send>) {
-        if self.ready.load(Ordering::Relaxed) {
-            job();
-        }
-    }
-}
-
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn material_export_recovers_when_its_worker_cannot_start() {
@@ -262,6 +252,7 @@ fn material_export_recovers_when_its_worker_cannot_start() {
     app.material_export.submit(&app.session, |session| {
         materialcraft_engine::execute(session, "file.exportMaterial", &json!({})).map(|report| material_export_message(&report)).map_err(|e| e.to_string())
     });
+
     assert!(app.material_export.busy(), "the refused export is still queued");
 
     jobs.ready.store(true, Ordering::Relaxed);
@@ -281,7 +272,11 @@ fn refused_workers_warn_once_per_export_and_keep_the_close_request() {
     let mut app = app();
     let jobs = Arc::new(ExportHost { ready: AtomicBool::new(false) });
     app.material_export = PublishJobs::new(jobs.clone(), craft_host::Wake::new(|| {}));
-    app.material_export.submit(&app.session, |_| Err("Write failed".into()));
+    let first = materialcraft_engine::new_session();
+    let failed_cache = Arc::downgrade(&first.cache);
+    app.material_export.submit(&first, |_| Err("Write failed".into()));
+    drop(first);
+
     assert_eq!(crate::unsaved::close_requested(&mut app), CloseDecision::Hold);
     app.toasts.clear();
 
@@ -290,6 +285,7 @@ fn refused_workers_warn_once_per_export_and_keep_the_close_request() {
     }
 
     assert!(app.material_export.waiting() && app.material_export.quit_after_export);
+    assert!(failed_cache.upgrade().is_some());
     assert_eq!(app.toasts.len(), 1);
     assert!(app.toasts[0].error);
     assert_eq!(app.toasts[0].text, tr("The export worker could not start. Retrying automatically."));
@@ -297,19 +293,28 @@ fn refused_workers_warn_once_per_export_and_keep_the_close_request() {
 
     jobs.ready.store(true, Ordering::Relaxed);
     poll(&mut app);
+
+    assert!(failed_cache.upgrade().is_none());
     assert!(!app.material_export.busy());
     assert_eq!(app.toasts.len(), 2);
     assert_eq!(app.status, "Write failed");
     assert!(!app.material_export.quit_after_export);
 
     jobs.ready.store(false, Ordering::Relaxed);
-    app.material_export.submit(&app.session, |_| Ok("Exported".into()));
+    let second = materialcraft_engine::new_session();
+    let successful_cache = Arc::downgrade(&second.cache);
+    app.material_export.submit(&second, |_| Ok("Exported".into()));
+    drop(second);
     poll(&mut app);
+
+    assert!(successful_cache.upgrade().is_some());
     assert_eq!(app.toasts.len(), 3);
     assert_eq!(app.toasts[2].text, app.toasts[0].text);
 
     jobs.ready.store(true, Ordering::Relaxed);
     poll(&mut app);
+
+    assert!(successful_cache.upgrade().is_none());
     assert_eq!(app.status, "Exported");
     assert!(!app.material_export.busy());
 }
@@ -331,6 +336,7 @@ fn a_delayed_export_worker_starts_once_without_a_warning() {
     assert_eq!(jobs.run_all(), 1);
     poll(&mut app);
     poll(&mut app);
+
     assert_eq!(app.toasts.len(), 1);
     assert!(!app.toasts[0].error);
     assert_eq!(app.status, "Exported");

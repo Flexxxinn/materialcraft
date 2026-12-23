@@ -1951,7 +1951,7 @@ fn cached_input_fingerprint_tracks_copy_on_write_and_shape() {
 fn preview_preserves_adjacent_lookup_samples_inside_an_instance() {
     use materialcraft_core::{FunctionGraph, Resource, ResourceBytes, SizeMode};
 
-    // Like the 3D Perlin table, the whole strip fits in a 128-square preview but its width does not.
+    // Like the 3D Perlin table, the whole strip fits in a 128-square preview but its width does not
     let (mut parent, instance) = instancing("Parent", "Lookup");
     parent.size = [7, 7];
     let mut child = Graph::new("Lookup");
@@ -1989,23 +1989,29 @@ fn preview_preserves_adjacent_lookup_samples_inside_an_instance() {
         cooked.image(instance, 0).unwrap().get_gray(0, 0, false)
     };
 
-    // The same cache must distinguish a strict cap from a draft that can keep the original table.
+    // The same cache must distinguish a strict cap from a draft that can keep the original table
     let full = sample(&options);
     options.max_size = Some(128);
+
     assert!(sample(&options) < full);
+
     options.preserve_preview_lookups = true;
     assert_eq!(sample(&options), full);
+
     options.preserve_preview_lookups = false;
     assert!(sample(&options) < full);
 
-    // The bitmap itself still respects the cap when requested directly or too large for the budget.
+    // The bitmap itself still respects the cap when requested directly or too large for the budget
     options.preserve_preview_lookups = true;
     options.only = Some(vec![bitmap, reader]);
     let selected = cook(&package, 1, &options, &cache);
+
     assert_eq!(selected.image(bitmap, 0).unwrap().width(), 128);
+
     options.only = Some(vec![reader]);
     options.max_size = Some(64);
     let small = cook(&package, 1, &options, &cache);
+
     assert_eq!(small.image(bitmap, 0).unwrap().width(), 64);
 }
 

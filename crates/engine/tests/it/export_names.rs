@@ -201,6 +201,7 @@ fn separate_selections_reject_colliding_map_names() {
     let source = s.graph().unwrap().input_of(NodeId(outputs[0]), "input").unwrap().from;
     execute(&mut s, "graph.node.add", &json!({"def": "output", "params": {"identifier": "third"}, "connectFrom": {"node": source.0}})).unwrap();
     execute(&mut s, "file.export", &json!({"dir": dir.0, "outputs": ["third"], "pattern": "$(identifier)"})).unwrap();
+
     assert!(dir.0.join("third.png").is_file());
 }
 
@@ -245,6 +246,7 @@ fn normal_encoding_uses_the_values_after_the_y_flip() {
     for (orientation, extension) in [("directx", ".png"), ("opengl", ".exr")] {
         let request = json!({"profile":"maps", "outputs":["first"], "normalFormat":orientation});
         let (files, _) = materialcraft_engine::material_bake::export(&s, &request, |_| Ok(Vec::new())).unwrap();
+
         assert!(files[0].file.ends_with(extension), "{orientation}: {}", files[0].file);
     }
 }
@@ -264,6 +266,7 @@ fn named_profiles_check_the_extension_before_emitting_any_texture() {
             Ok(())
         });
         let error = result.unwrap_err().to_string();
+
         assert!(error.contains("map_.png"), "{profile}: {error}");
         assert!(emitted.is_empty(), "{profile}: {emitted:?}");
     }
@@ -276,12 +279,14 @@ fn named_profiles_check_the_extension_before_emitting_any_texture() {
     for profile in ["maps", "materialx"] {
         let request = json!({"profile":profile, "outputs":["map?", "map*"]});
         let (files, _) = materialcraft_engine::material_bake::export(&s, &request, |_| Ok(Vec::new())).unwrap();
+
         assert!(files.iter().any(|file| file.file.ends_with(".png")));
         assert!(files.iter().any(|file| file.file.ends_with(".exr")));
     }
     for (id, expected) in [("map?", "map_.png"), ("map*", "map_.exr")] {
         let request = json!({"profile":"maps", "outputs":[id]});
         let (files, _) = materialcraft_engine::material_bake::export(&s, &request, |_| Ok(Vec::new())).unwrap();
+
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].file, expected);
     }

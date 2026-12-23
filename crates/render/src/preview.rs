@@ -1298,11 +1298,15 @@ mod tests {
             .sample(rotate_y(ray.dir, (-settings.env_rotation).to_radians().sin_cos()))
             .to_array()
             .map(|v| quantized(linear_to_srgb(tone_map(settings.color_space, v * 2f32.powf(settings.exposure)))));
+
         assert_eq!(&frame[..3], &expected);
+
         let rotated = render(&scene, &maps, &light, &Settings { env_rotation: settings.env_rotation + 90.0, ..settings }, 64, 48);
         assert_ne!(&frame[..64 * 4], &rotated[..64 * 4]);
+
         let studio = render(&scene, &maps, &light, &Settings { background: Background::Studio, ..settings }, 64, 48);
         let center = (24 * 64 + 32) * 4;
+
         assert_ne!(&frame[..64 * 4], &studio[..64 * 4]);
         assert_eq!(&frame[center..center + 4], &studio[center..center + 4]);
     }

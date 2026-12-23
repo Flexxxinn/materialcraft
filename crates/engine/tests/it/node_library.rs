@@ -11,6 +11,7 @@ fn cook_bundled_dirt_4(side: u32) {
 
     let cooked = execute(&mut session, "material.cook", &json!({"size": side})).unwrap();
     let outputs = cooked["outputs"].as_array().unwrap();
+
     assert!(outputs.iter().any(|output| output["size"] == json!([side, side])), "Dirt 4 requested at {side}px: {cooked}");
 }
 

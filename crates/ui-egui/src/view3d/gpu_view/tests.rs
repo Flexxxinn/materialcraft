@@ -67,6 +67,7 @@ fn a_finished_frame_cannot_republish_a_relief_after_its_host_read_failed() {
     read_health.confirm_device_lost("failed height read".into());
     assert!(scene.scene.on_host().is_none());
     assert!(scene.scene.host_copy_failed());
+
     let weak = Arc::downgrade(&scene.scene);
     send.send(Finished { viewport, frame: Ok(frame), scene, milliseconds: 1.0, summed: Some(2), passes: 1 }).unwrap();
     GpuView::collect(&mut app, &egui::Context::default(), 1, None);
@@ -196,6 +197,7 @@ fn a_failed_deferred_mesh_read_answers_without_creating_a_resource() {
 
     crate::control::poll(&mut app, &ctx);
     assert!(busy.try_recv().unwrap()["error"].as_str().unwrap().contains("in progress"));
+
     let start = Instant::now();
     while app.mesh_export.is_some() {
         crate::control::poll(&mut app, &ctx);

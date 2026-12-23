@@ -408,6 +408,7 @@ fn small_perlin_previews_match_a_native_lookup_at_the_same_output_size() {
             assert!(cooked.nodes.values().all(|node| node.error.is_none()), "{name}");
         }
         let expected = reference.image(output, 0).unwrap();
+
         assert_eq!((expected.width(), expected.height()), (128, 128));
         assert!(preview.image(output, 0).unwrap().data() == expected.data(), "{name}");
     }

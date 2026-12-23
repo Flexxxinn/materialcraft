@@ -38,9 +38,12 @@ fn help_and_the_version_go_to_stdout_with_exit_0() {
         assert!(got.out.contains("materialcraft-cli"), "{args:?}: {}", got.out);
     }
     let help = invoke(["--help"]).out;
+
     assert!(help.contains("Exit status:") && help.contains("128 + the signal number"), "{help}");
+
     let export = invoke(["export", "--help"]).out;
     assert!(export.contains("--output-id") && export.contains("--color-space") && export.contains("authored dimensions"), "{export}");
+
     for sub in SUBCOMMANDS {
         for flag in ["--help", "-h"] {
             let got = invoke([sub, flag]);
@@ -144,6 +147,7 @@ fn bad_values_conflicts_and_missing_arguments_are_refused_before_any_file_is_wri
     }
     assert!(!out.exists());
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -217,12 +221,14 @@ fn export_selects_maps_and_controls_stored_color() {
     assert_eq!(std::fs::read_dir(&all).unwrap().count(), 6);
     assert_eq!(std::fs::read_dir(&one).unwrap().count(), 1);
     assert_eq!(std::fs::read_dir(&override_only).unwrap().count(), 6);
+
     // Compare stored values before any sRGB decoding
     let image = read(&all);
     assert_eq!((image.width(), image.height()), (16, 16));
     assert!((image.get(0, 0, false)[0] - 0.735).abs() < 0.01);
     assert!((read(&one).get(0, 0, false)[0] - 0.5).abs() < 0.01);
     assert!((read(&override_only).get(0, 0, false)[0] - 0.5).abs() < 0.01);
+
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -251,10 +257,13 @@ fn maps_profile_reports_each_selected_encoding_and_size() {
     ]);
 
     assert_eq!(got.code, 0, "{}", got.err);
+
     let report: serde_json::Value = serde_json::from_str(&got.out).unwrap();
     let maps = report["maps"].as_array().unwrap();
+
     assert_eq!(maps.len(), 2);
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+
     for (id, space) in [("basecolor", "linear"), ("roughness", "srgb")] {
         let map = maps.iter().find(|map| map["identifier"] == id).unwrap();
         assert_eq!(map["colorSpace"], space);
@@ -272,11 +281,14 @@ fn selected_materialx_export_preserves_an_existing_document() {
     let export =
         |target: &std::path::Path| invoke(["export", source.to_str().unwrap(), target.to_str().unwrap(), "--profile", "materialx", "--output-id", "basecolor"]);
     let first = invoke(["export", source.to_str().unwrap(), folder.to_str().unwrap(), "--profile", "materialx"]);
+
     assert_eq!(first.code, 0, "{}", first.err);
+
     let document = folder.join("material.mtlx");
     let before = std::fs::read(&document).unwrap();
     let count = std::fs::read_dir(&folder).unwrap().count();
     let refused = export(&folder);
+
     assert_ne!(refused.code, 0);
     assert!(refused.err.contains("material.mtlx"), "{}", refused.err);
     assert_eq!(std::fs::read(document).unwrap(), before);
@@ -284,8 +296,10 @@ fn selected_materialx_export_preserves_an_existing_document() {
 
     let separate = export(&dir.join("inspection"));
     assert_eq!(separate.code, 0, "{}", separate.err);
+
     let report: serde_json::Value = serde_json::from_str(&separate.out).unwrap();
     assert_eq!(report["maps"].as_array().unwrap().len(), 1);
+
     std::fs::remove_dir_all(dir).unwrap();
 }
 

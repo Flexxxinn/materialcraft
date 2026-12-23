@@ -98,7 +98,7 @@ impl MaterialOptions {
             let graph = package.to_mut().graph_mut(index)?;
             let basis = match size {
                 ExportSize::LargerSide(_) => {
-                    // Size expressions must see the same exposed values as the export cook.
+                    // Size expressions must see the same exposed values as the export cook
                     graph.inputs.extend(self.values.clone());
                     materialcraft_eval::graph_output_size(graph, session.environment).map_err(|error| bad("material.cook", error))?.map(u32::ilog2)
                 }
@@ -119,8 +119,8 @@ impl MaterialOptions {
 
         let decoder = session.resource_decoder();
         let mut options = session.evaluation_options(&decoder);
-        // A bake acquires each input afresh. Using the same keys as a first preview lets matching
-        // instance outputs hit the cache while edited stamps with retained mip levels stay distinct.
+
+        // Fresh sampling shares first-preview keys without reusing edited mip levels
         let fresh_sampling = materialcraft_eval::PreviewSampling::default();
         options.previous_sampling = Some(&fresh_sampling);
         options.max_size = max_size;
@@ -136,10 +136,11 @@ impl MaterialOptions {
             if required.as_ref().is_none_or(|nodes| nodes.contains(id)) {
                 return Err(bad("material.cook", format!("graph `{}`, node {}: {error}", graph.sbs_path(), id.0)));
             }
+
             failed.push(*id);
         }
-        // A failed sibling may carry a placeholder image. It cannot produce a file
-        // in a separate export, so keep it out of the filename check.
+
+        // Failed siblings may hold placeholders that cannot be exported separately
         if !failed.is_empty() {
             let index = GraphIndex::new(graph);
             for &probe in probes {
@@ -170,7 +171,8 @@ impl MaterialOptions {
                 }
             }
         }
-        // Map encoding only reads output images. Profile encoders still consult upstream node parameters.
+
+        // Profile encoders need upstream parameters but only output images
         for node in graph.nodes.iter().filter(|node| node.def != "output") {
             if let Some(result) = cooked.nodes.get_mut(&node.id) {
                 result.outputs = Default::default();

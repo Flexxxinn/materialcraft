@@ -74,6 +74,7 @@ impl Request {
         preview.preserve_preview_lookups = true;
         let empty = PreviewSampling::default();
         preview.previous_sampling = Some(&empty);
+
         // The temporary picture must not evict the full-size cache or set up a GPU device
         preview.blur_executor = None;
         let cache = Mutex::new(Cache::new(self.cache_bytes));
@@ -81,6 +82,7 @@ impl Request {
         if cooked.cancelled || cancelled() {
             return None;
         }
+
         let picture = cooked.nodes.remove(&self.node).filter(|node| node.error.is_none())?;
         Some((self.node, picture))
     }

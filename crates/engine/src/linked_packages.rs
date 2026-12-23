@@ -23,11 +23,13 @@ pub(crate) fn reachable<'a>(package: &'a Package, sources: &'a BTreeMap<String, 
             if !visited.insert(file) {
                 continue;
             }
+
             if let Some(source) = sources.get(file) {
                 pending.extend(references(source));
             }
             return Some(file);
         }
+
         None
     })
 }

@@ -376,6 +376,7 @@ mod tests {
             // The one-off relief, which consumes the subdivided mesh, raises the same
             let displacement = Displacement { depth: 0.07, level: 0.3, repeats: [1.5, 2.0], max_triangles, shade_relief: true };
             let shaded = kept.raise(&height, &displacement);
+
             assert!(kept.into_raised(&height, &displacement) == shaded, "{id} at {max_triangles} triangles: the consumed mesh raised differently");
         }
     }
@@ -487,6 +488,7 @@ mod tests {
 
             let mismatches: Vec<&String> = outcomes.iter().filter_map(|(_, _, mismatch)| mismatch.as_ref()).collect();
             assert!(mismatches.is_empty(), "{id}: {} of {RAYS} rays differ, first {:?}", mismatches.len(), &mismatches[..mismatches.len().min(5)]);
+
             let (hits, occluded) = (outcomes.iter().filter(|o| o.0).count(), outcomes.iter().filter(|o| o.1).count());
             assert!(0 < hits && hits < RAYS as usize && 0 < occluded && occluded < RAYS as usize, "{id}: {hits} hits, {occluded} occluded");
         }

@@ -234,17 +234,22 @@ fn open_package_bytes(
         return Ok(());
     }
 
+    // Link resolution can replace private members in the shared registry
+    session.check_open_capacity()?;
+
     let mut read = read_package_bytes(bytes, name.as_deref().unwrap_or(""), linked)?;
     session.seed_file_links(&mut read.pkg, name.as_deref());
     let link_warnings = load(session, &mut read.pkg, name.as_deref());
     let (path, recovery_origin) = if read.warnings.is_empty() { (name, None) } else { (None, name) };
     read.warnings.extend(link_warnings);
+
     session.open_package(read.pkg, path)?;
     session.recovery_origin = recovery_origin;
     for warning in &read.warnings {
         session.warn(warning.clone());
     }
     session.load_warnings = read.warnings;
+
     Ok(())
 }
 

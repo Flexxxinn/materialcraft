@@ -60,6 +60,7 @@ impl<'a> EdgeSplit<'a> {
         if old.len() != self.vertex_count {
             return old.to_vec();
         }
+
         let Some(&first) = old.first() else { return Vec::new() };
 
         let (per_edge, per_triangle, interior_start) = (self.per_edge(), self.per_triangle(), self.interior_start());

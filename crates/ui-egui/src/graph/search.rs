@@ -58,8 +58,8 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
     match function {
         None => {
             for definition in materialcraft_engine::nodes::catalog().iter().filter(|d| d.id != "graph_instance") {
-                let hay = format!("{} {} {}", definition.label.to_lowercase(), definition.id.to_lowercase(), definition.category.to_lowercase());
-                if words.iter().all(|word| hay.contains(word)) {
+                let search_text = format!("{} {} {}", definition.label.to_lowercase(), definition.id.to_lowercase(), definition.category.to_lowercase());
+                if words.iter().all(|word| search_text.contains(word)) {
                     let candidate = SearchCandidate {
                         label: tr(definition.label).to_string(),
                         group: tr(definition.group()).to_string(),
@@ -75,8 +75,8 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
                 });
             }
             if let Some(search) = &app.graph.search {
-                for (hay, candidate) in &search.graphs {
-                    if words.iter().all(|word| hay.contains(word)) {
+                for (search_text, candidate) in &search.graphs {
+                    if words.iter().all(|word| search_text.contains(word)) {
                         all.push((candidate.label.clone(), candidate.clone()));
                     }
                 }
@@ -102,10 +102,11 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
             }
             let mut seen = BTreeSet::new();
             for (id, candidate) in entries {
-                let hay = format!("{} {} {}", candidate.label.to_lowercase(), id.to_lowercase(), candidate.group.to_lowercase());
-                if !words.iter().all(|word| hay.contains(word)) {
+                let search_text = format!("{} {} {}", candidate.label.to_lowercase(), id.to_lowercase(), candidate.group.to_lowercase());
+                if !words.iter().all(|word| search_text.contains(word)) {
                     continue;
                 }
+
                 let source = match &candidate.pick {
                     SearchPick::Function(FunctionLibraryDrag::Operation(operation)) => (operation.clone(), String::new()),
                     SearchPick::Function(FunctionLibraryDrag::Instance { package, graph }) => (package.clone(), graph.clone()),
@@ -117,9 +118,11 @@ pub(crate) fn candidates(app: &MaterialCraftApp, function: Option<&FunctionEdito
             }
         }
     }
+
     if let Some(first) = words.first() {
         all.sort_by_key(|(label, _)| !label.to_lowercase().starts_with(first));
     }
+
     all.into_iter().map(|(_, candidate)| candidate).collect()
 }
 
@@ -152,10 +155,10 @@ fn graph_candidates(app: &MaterialCraftApp, wire: &SearchWire) -> Vec<(String, S
         };
         let Some(port) = ports.into_iter().find(|port| accepts_any || ValueType::from_code(port.type_code) == value_type) else { return };
         let graph = graph.sbs_path();
-        let hay = format!("{} {} {}", label.to_lowercase(), graph.to_lowercase(), group.to_lowercase());
+        let search_text = format!("{} {} {}", label.to_lowercase(), graph.to_lowercase(), group.to_lowercase());
         let group = tr(group.rsplit('/').next().unwrap_or(group)).to_string();
         let pick = SearchPick::Graph { package: package.map(str::to_string), graph, port: port.identifier };
-        found.push((hay, SearchCandidate { label: label.to_string(), group, pick }));
+        found.push((search_text, SearchCandidate { label: label.to_string(), group, pick }));
     };
 
     // The same graph may sit in two library categories
@@ -201,6 +204,8 @@ pub(crate) fn inspect(app: &MaterialCraftApp, ctx: &egui::Context) -> Option<Val
 
 /// Shows the shared node search for one editor, at its graph point through that editor's view.
 pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, mut editor: SearchEditor<'_>) {
+    const MAX_VISIBLE_ROWS: u16 = 12;
+
     let (target, view) = match &editor {
         SearchEditor::Material => (EditorTarget::Material, app.ui.graph_camera.view(app.graph.view)),
         SearchEditor::Function(editor) => (EditorTarget::Function, editor.view),
@@ -255,7 +260,7 @@ pub(crate) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, mut editor: SearchEd
             .activate(ActivateOn::Click)
             .lead_on_open(LeadOnOpen::First)
             .empty("No matching node")
-            .max_rows(12)
+            .max_rows(MAX_VISIBLE_ROWS)
             .rows_stamp(stamp);
         let env = craft_ui::runtime::env::Env::of(ui);
         let cx = craft_ui::style::StyleCx::of_env(ui.ctx(), &env);
@@ -316,9 +321,11 @@ impl craft_behavior::DisplayOrder<usize> for SearchRows<'_> {
 impl craft_behavior::ItemSource<usize> for SearchRows<'_> {}
 
 fn pick_candidate(app: &mut MaterialCraftApp, editor: &mut SearchEditor<'_>, search: &NodeSearch, pick: SearchPick) {
+    const NODE_TOP_OFFSET: f32 = 20.0;
+
     match (editor, pick) {
         (SearchEditor::Material, SearchPick::Definition(def)) => {
-            let mut params = json!({"def": def, "at": [search.at.x, search.at.y - 20.0]});
+            let mut params = json!({"def": def, "at": [search.at.x, search.at.y - NODE_TOP_OFFSET]});
             if let Some(SearchWire::From((node, port))) = &search.wire {
                 params["connectFrom"] = json!({"node": node.0, "port": port});
             }
@@ -331,7 +338,7 @@ fn pick_candidate(app: &mut MaterialCraftApp, editor: &mut SearchEditor<'_>, sea
         }
         (SearchEditor::Material, SearchPick::Graph { package, graph, port }) => {
             let Some(wire) = &search.wire else { return };
-            let mut params = json!({"graph": graph, "at": [search.at.x, search.at.y - 20.0]});
+            let mut params = json!({"graph": graph, "at": [search.at.x, search.at.y - NODE_TOP_OFFSET]});
             match package {
                 Some(package) => params["package"] = json!(package),
                 None => params["document"] = json!(app.session.document_id),
@@ -346,7 +353,7 @@ fn pick_candidate(app: &mut MaterialCraftApp, editor: &mut SearchEditor<'_>, sea
         }
         (SearchEditor::Function(editor), SearchPick::Function(entry)) => {
             let before = editor.selection.clone();
-            let at = [search.at.x - crate::graph::NODE_W * 0.5, search.at.y - 20.0];
+            let at = [search.at.x - crate::graph::NODE_W * 0.5, search.at.y - NODE_TOP_OFFSET];
             crate::function::library::insert(app, editor, &entry, at);
             let Some(&id) = editor.selection.first().filter(|_| editor.selection != before && editor.selection.len() == 1) else { return };
             match &search.wire {
