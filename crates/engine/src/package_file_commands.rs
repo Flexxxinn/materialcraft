@@ -42,7 +42,8 @@ fn reload(session: &mut Session, parameters: &Value) -> Result<Value> {
     let linked = crate::file_cmds::linked_files(&path);
     let mut read = crate::file_cmds::read_package_bytes(&bytes, &path, &linked)?;
     let safe_path = read.warnings.is_empty().then_some(path.clone());
-    let changed = session.reload_file_links(&mut read, &path);
+    let recovery_namespace = crate::file_cmds::isolate_recovered_archive(&mut read, &bytes, &path);
+    let changed = session.reload_file_links(&mut read, &path, recovery_namespace.as_deref().unwrap_or(&path));
 
     crate::file_cmds::replace_package(session, read.pkg, safe_path);
     if session.path.is_none() {
@@ -83,18 +84,21 @@ fn save_copy(session: &mut Session, parameters: &Value) -> Result<Value> {
     }
 
     // A closed linked archive must follow its bundled copies after the authoring sources change
-    let (bytes, snapshot) = if crate::file_cmds::is_mcraft(&path) && session.linked_sources.contains_key(&path) {
+    let bytes = if crate::file_cmds::is_mcraft(&path) && session.linked_sources.contains_key(&path) {
         crate::file_cmds::check_save_path(&path)?;
         let files = crate::file_cmds::save_files_at(session, &path)?;
         let read = materialcraft_formats::project::read_files(&files, &path, None, &crate::file_cmds::linked_files(&path))?;
         let bytes = files.write_archive(std::path::Path::new(&path))?;
 
-        (bytes, Some(read.pkg))
+        session.record_saved_copy(&path, Some(read.pkg));
+        bytes
     } else {
-        (crate::file_cmds::write_package_at(session, &path)?, None)
+        let (bytes, dependency_paths) = crate::file_cmds::write_package_with_dependency_paths_at(session, &path)?;
+        if !crate::file_cmds::is_mcraft(&path) {
+            session.record_saved_sbs_copy(&path, dependency_paths);
+        }
+        bytes
     };
-
-    session.record_saved_copy(&path, snapshot);
 
     Ok(crate::file_cmds::save_result(session, &path, bytes))
 }

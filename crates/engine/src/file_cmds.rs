@@ -239,7 +239,8 @@ fn open_package_bytes(
     session.check_open_capacity()?;
 
     let mut read = read_package_bytes(bytes, name.as_deref().unwrap_or(""), linked)?;
-    session.seed_file_links(&mut read.pkg, name.as_deref());
+    let recovery_namespace = name.as_deref().and_then(|owner| isolate_recovered_archive(&mut read, bytes, owner));
+    session.seed_file_links(&mut read.pkg, recovery_namespace.as_deref().or(name.as_deref()));
     let link_warnings = load(session, &mut read.pkg, name.as_deref());
     let (path, recovery_origin) = if read.warnings.is_empty() { (name, None) } else { (None, name) };
     read.warnings.extend(link_warnings);
@@ -266,6 +267,20 @@ pub(crate) fn read_package_bytes(bytes: &[u8], name: &str, linked: &dyn Fn(&str)
     }
 
     Ok(read)
+}
+
+pub(crate) fn isolate_recovered_archive(read: &mut materialcraft_formats::sbs::SbsRead, bytes: &[u8], owner: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    if read.warnings.is_empty() || !materialcraft_formats::project::is_archive(bytes) {
+        return None;
+    }
+
+    // A recovered root has no saved path, so its private members must not replace the saved namespace
+    // Identical recovery inputs reuse the same namespace when reopened
+    let identity = format!("recovery://{:x}/{owner}", Sha256::digest(bytes));
+    materialcraft_formats::project::rebase_archive_members(&mut read.pkg, owner, &identity);
+    Some(identity)
 }
 
 pub fn save_bytes(session: &Session) -> Result<Vec<u8>> {
@@ -438,15 +453,22 @@ pub fn check_save_path(path: &str) -> Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_package_at(session: &Session, path: &str) -> Result<usize> {
-    check_save_path(path)?;
-    let files = save_files_at(session, path)?;
+    write_package_with_dependency_paths_at(session, path).map(|(bytes, _)| bytes)
+}
 
-    if is_mcraft(path) {
-        Ok(files.write_archive(std::path::Path::new(path))?)
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_package_with_dependency_paths_at(session: &Session, path: &str) -> Result<(usize, BTreeMap<String, String>)> {
+    check_save_path(path)?;
+    let (files, dependency_paths) = save_files_with_dependency_paths_at(session, path)?;
+
+    let bytes = if is_mcraft(path) {
+        files.write_archive(std::path::Path::new(path))?
     } else {
         materialcraft_formats::project::write_files(std::path::Path::new(path), &files)?;
-        Ok(files.xml()?.len())
-    }
+        files.xml()?.len()
+    };
+
+    Ok((bytes, dependency_paths))
 }
 
 /// Open the package file at `path` (native), with the bitmaps an SBS package keeps next to it
@@ -499,12 +521,13 @@ pub(crate) fn save_to_path(s: &mut Session, path: &str) -> Result<J> {
         return Err(bad("file.save", "another open package already uses this file"));
     }
 
-    let bytes = write_package_at(s, &path)?;
+    let (bytes, dependency_paths) = write_package_with_dependency_paths_at(s, &path)?;
+    let reply = save_result(s, &path, bytes);
     s.path = Some(path.clone());
-    s.refresh_saved_links(&path);
+    s.refresh_saved_links(&path, dependency_paths);
     s.modified = false;
 
-    Ok(save_result(s, &path, bytes))
+    Ok(reply)
 }
 
 /// Compatibility notice for SBS sharing; a MaterialCraft project retains the built-in font.

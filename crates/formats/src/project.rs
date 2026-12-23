@@ -119,6 +119,31 @@ pub fn dependency_prefix(identity: &str) -> String {
     format!("mcraft://{identity}!/")
 }
 
+/// Move a recovered archive into its own namespace, including unresolved references.
+pub fn rebase_archive_members(package: &mut Package, old_identity: &str, new_identity: &str) {
+    let old_prefix = dependency_prefix(old_identity);
+    let new_prefix = dependency_prefix(new_identity);
+    let names: BTreeMap<_, _> = references(package)
+        .into_iter()
+        .chain(package.dependencies.keys().cloned())
+        .chain(package.dependencies.values().flat_map(|source| references(source)))
+        .filter_map(|name| {
+            let member = name.strip_prefix(&old_prefix)?;
+            let destination = format!("{new_prefix}{member}");
+            Some((name, destination))
+        })
+        .collect();
+
+    remap_package_references(package, &names);
+    package.dependencies = std::mem::take(&mut package.dependencies)
+        .into_iter()
+        .map(|(name, mut source)| {
+            remap_package_references(std::sync::Arc::make_mut(&mut source), &names);
+            (names.get(&name).cloned().unwrap_or(name), source)
+        })
+        .collect();
+}
+
 pub(crate) fn detach_archive_member(resource: &mut Resource) {
     // A library SBS can retain shared aliases, but must write its own copy of an archive member
     if !resource.bytes.is_empty() && !resource.source.starts_with("sbs://") {

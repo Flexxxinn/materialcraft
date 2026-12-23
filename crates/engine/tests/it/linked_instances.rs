@@ -1192,3 +1192,189 @@ fn archive_open_rejected_at_the_document_limit_preserves_live_links() {
 
     assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
 }
+
+#[test]
+fn damaged_closed_archive_reopens_for_recovery_without_changing_live_callers() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("middle.mcraft");
+    let (mut session, node) = linked_archive(directory.path());
+    let caller = session.document_id;
+    let mut files = formats::project::unpack(&std::fs::read(&archive).unwrap()).unwrap();
+    let member = files.files.keys().find(|name| **name != files.entry).unwrap().clone();
+    let original = files.files.remove(&member).unwrap();
+    std::fs::write(&archive, files.zip().unwrap()).unwrap();
+
+    file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap();
+
+    let recovered = session.document_id;
+    let instance = session.graph().unwrap().nodes.iter().find(|node| node.instance.is_some()).unwrap().id;
+    assert!(session.path.is_none());
+    assert!(session.load_warnings.iter().any(|warning| warning.contains(&member)));
+    assert!(session.cook().nodes[&instance].error.is_some());
+
+    session.activate_document(caller).unwrap();
+    assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
+
+    session.activate_document(recovered).unwrap();
+    execute(&mut session, "file.reload", &json!({})).unwrap();
+    assert!(session.cook().nodes[&instance].error.is_some());
+    session.activate_document(caller).unwrap();
+    assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
+
+    files.files.insert(member, original);
+    std::fs::write(&archive, files.zip().unwrap()).unwrap();
+    session.activate_document(recovered).unwrap();
+    execute(&mut session, "file.reload", &json!({})).unwrap();
+    assert!(session.path.is_some());
+    assert_instance_color(&mut session, instance, [0.25, 0.5, 0.75, 1.0]);
+}
+
+#[test]
+fn recovered_archive_members_do_not_replace_working_cached_members() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("middle.mcraft");
+    let (mut session, node) = linked_archive(directory.path());
+    let caller = session.document_id;
+    let archive_key = archive.canonicalize().unwrap().to_string_lossy().into_owned();
+    let original_member = session.pkg.dependencies[&archive_key].graphs[0].instances().next().unwrap().package.clone();
+    let original = std::sync::Arc::downgrade(&session.pkg.dependencies[&original_member]);
+    let mut files = formats::project::unpack(&std::fs::read(&archive).unwrap()).unwrap();
+    let member = files.files.keys().find(|name| **name != files.entry).unwrap().clone();
+    let (mut replacement, value) = source();
+    let recovered_color = [0.8, 0.1, 0.3, 1.0];
+    replacement.graphs[0].node_mut(value).unwrap().params.insert("color".into(), Value::Color(recovered_color));
+    files.files.insert(member, materialcraft_engine::core::ResourceBytes::new(formats::sbs::write_sbs(&replacement).unwrap()));
+    let mut root = formats::sbs::read_sbs(files.xml().unwrap(), &files.entry, &|_| None).unwrap().pkg;
+    let mut broken = root.graphs[0].clone();
+    broken.name = "Broken".into();
+    broken.instances_mut().next().unwrap().package = "absent.sbs".into();
+    root.graphs.push(broken);
+    files.files.insert(files.entry.clone(), materialcraft_engine::core::ResourceBytes::new(formats::sbs::write_sbs(&root).unwrap()));
+    std::fs::write(&archive, files.zip().unwrap()).unwrap();
+
+    let mut recovered_member = None;
+    for _ in 0..3 {
+        file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap();
+        let recovered = session.document_id;
+        let instance = session.graph().unwrap().nodes.iter().find(|node| node.instance.is_some()).unwrap().id;
+        let key = session.graph().unwrap().instances().next().unwrap().package.clone();
+
+        assert!(session.path.is_none());
+        assert!(session.load_warnings.iter().any(|warning| warning.contains("absent.sbs")));
+        assert_instance_color(&mut session, instance, recovered_color);
+        if let Some(previous) = &recovered_member {
+            assert_eq!(&key, previous);
+        }
+        recovered_member = Some(key);
+
+        session.activate_document(caller).unwrap();
+        assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
+        execute(&mut session, "package.close", &json!({"document":recovered,"discard":true})).unwrap();
+    }
+
+    assert!(original.upgrade().is_some());
+    let recovered = std::sync::Arc::downgrade(&session.pkg.dependencies[&recovered_member.unwrap()]);
+    execute(&mut session, "package.closeAll", &json!({"discard":true})).unwrap();
+
+    assert!(original.upgrade().is_none());
+    assert!(recovered.upgrade().is_none());
+}
+
+fn native_sbs_save_keeps_committed_sidecar_links(command: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("middle.mcraft");
+    let destination = directory.path().join("middle.sbs");
+    let caller_path = directory.path().join("native-caller.sbs");
+    drop(linked_archive(directory.path()));
+    let mut session = Session::new(Package::new("Initial"));
+    file_cmds::open_file(&mut session, destination.to_str().unwrap()).unwrap();
+    let destination_document = session.document_id;
+    let mut caller = Package::new("Caller");
+    caller.graphs.push(float_graph("Result"));
+    let caller_document = open(&mut session, &caller, caller_path.to_str().unwrap());
+    let node = NodeId(execute(&mut session, "graph.instance.add", &json!({"document":destination_document,"graph":"Paint"})).unwrap()["id"].as_u64().unwrap());
+    execute(&mut session, "file.save", &json!({})).unwrap();
+    execute(&mut session, "package.close", &json!({"document":destination_document})).unwrap();
+    file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap();
+    let author = session.document_id;
+    let previous_path = session.path.clone();
+    let previous_graphs = session.pkg.graphs.clone();
+    let previous_modified = session.modified;
+    let previous_history = session.history();
+    let destination_key = destination.canonicalize().unwrap().to_string_lossy().into_owned();
+    let previous_link = session.pkg.dependencies[&destination_key].clone();
+    let previous_xml = std::fs::read(&destination).unwrap();
+    let files = file_cmds::save_files_at(&session, &destination_key).unwrap();
+    let sidecar = files.files.keys().find(|name| **name != files.entry && name.ends_with(".sbs")).unwrap();
+    let conflict = directory.path().join(sidecar);
+    std::fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+    std::fs::write(&conflict, b"different sidecar contents").unwrap();
+    drop(files);
+
+    assert!(execute(&mut session, command, &json!({"path":destination})).is_err());
+    assert_eq!(session.path, previous_path);
+    assert_eq!(session.pkg.graphs, previous_graphs);
+    assert_eq!(session.modified, previous_modified);
+    assert_eq!(session.history(), previous_history);
+    assert!(std::sync::Arc::ptr_eq(&session.pkg.dependencies[&destination_key], &previous_link));
+    assert_eq!(std::fs::read(&destination).unwrap(), previous_xml);
+
+    std::fs::remove_file(conflict).unwrap();
+    drop(previous_link);
+
+    execute(&mut session, command, &json!({"path":destination})).unwrap();
+    let saved_reference = session.pkg.dependencies[&destination_key].graphs[0].instances().next().unwrap().package.clone();
+
+    if command == "file.saveCopyAs" {
+        assert_eq!(session.path, previous_path);
+        assert_eq!(session.pkg.graphs, previous_graphs);
+        assert_eq!(session.modified, previous_modified);
+        assert_eq!(session.history(), previous_history);
+    } else {
+        assert_eq!(session.path.as_deref(), destination.canonicalize().unwrap().to_str());
+        assert_eq!(session.graph().unwrap().instances().next().unwrap().package, saved_reference);
+    }
+
+    session.activate_document(caller_document).unwrap();
+    execute(&mut session, "file.save", &json!({})).unwrap();
+    session.activate_document(author).unwrap();
+    let parameters = if command == "file.saveCopyAs" { json!({"path":destination}) } else { json!({}) };
+    execute(&mut session, if command == "file.saveCopyAs" { command } else { "file.save" }, &parameters).unwrap();
+    session.activate_document(caller_document).unwrap();
+    assert!(!session.modified);
+
+    if command == "file.saveCopyAs" {
+        execute(&mut session, "package.close", &json!({"document":author})).unwrap();
+    }
+
+    let mut files = formats::project::unpack(&std::fs::read(&archive).unwrap()).unwrap();
+    let member = files.files.keys().find(|name| **name != files.entry).unwrap().clone();
+    let (mut replacement, value) = source();
+    replacement.graphs[0].node_mut(value).unwrap().params.insert("color".into(), Value::Color([0.8, 0.1, 0.3, 1.0]));
+    files.files.insert(member, materialcraft_engine::core::ResourceBytes::new(formats::sbs::write_sbs(&replacement).unwrap()));
+    std::fs::write(&archive, files.zip().unwrap()).unwrap();
+    file_cmds::open_file(&mut session, archive.to_str().unwrap()).unwrap();
+
+    let mut reopened = Session::new(Package::new("Initial"));
+    file_cmds::open_file(&mut reopened, caller_path.to_str().unwrap()).unwrap();
+    assert_instance_color(&mut reopened, node, [0.25, 0.5, 0.75, 1.0]);
+
+    session.activate_document(caller_document).unwrap();
+    assert_instance_color(&mut session, node, [0.25, 0.5, 0.75, 1.0]);
+    assert!(std::path::Path::new(&saved_reference).is_file());
+}
+
+#[test]
+fn native_save_publishes_committed_sidecars() {
+    native_sbs_save_keeps_committed_sidecar_links("file.save");
+}
+
+#[test]
+fn native_save_as_publishes_committed_sidecars() {
+    native_sbs_save_keeps_committed_sidecar_links("file.saveAs");
+}
+
+#[test]
+fn native_save_copy_publishes_committed_sidecars() {
+    native_sbs_save_keeps_committed_sidecar_links("file.saveCopyAs");
+}

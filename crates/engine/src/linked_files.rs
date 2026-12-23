@@ -43,10 +43,10 @@ impl crate::Session {
 
     /// A reload must see files repaired on disk. Prefer live documents (including unsaved edits),
     /// library entries and the members just read from this archive over a filesystem lookup.
-    pub(crate) fn reload_file_links(&mut self, read: &mut SbsRead, owner: &str) -> BTreeSet<String> {
-        self.seed_file_links(&mut read.pkg, Some(owner));
+    pub(crate) fn reload_file_links(&mut self, read: &mut SbsRead, owner: &str, namespace: &str) -> BTreeSet<String> {
+        self.seed_file_links(&mut read.pkg, Some(namespace));
         let open: BTreeSet<_> = self.open_packages().into_iter().filter_map(|(_, _, path, _)| path).chain([owner]).map(str::to_owned).collect();
-        let members: Vec<_> = open.iter().map(|path| materialcraft_formats::project::dependency_prefix(path)).collect();
+        let members: Vec<_> = open.iter().map(String::as_str).chain([namespace]).map(materialcraft_formats::project::dependency_prefix).collect();
 
         // Vacant-slot installation requires discarding cached members of closed archives
         read.pkg.dependencies.retain(|path, _| {
@@ -110,13 +110,31 @@ impl crate::Session {
 
     /// Publish an SBS and the dependencies written beside it without reading from the host.
     pub fn record_saved_sbs(&mut self, path: &str, mut dependency_paths: BTreeMap<String, String>) {
-        use materialcraft_formats::project::remap_package_references;
-        use std::path::{MAIN_SEPARATOR_STR, Path};
-
         if dependency_paths.is_empty() {
             self.record_saved_header(path);
             return;
         }
+
+        let mut changed = self.remap_saved_sbs(path, &mut dependency_paths);
+        self.update_saved_header(path);
+        let modified = self.modified;
+        changed.extend(self.replace_saved_link(path, None));
+        self.refresh_links_from(changed);
+        self.modified = modified;
+        self.library_installed();
+    }
+
+    fn remap_saved_sbs(&mut self, path: &str, dependency_paths: &mut BTreeMap<String, String>) -> BTreeSet<String> {
+        let changed = self.install_saved_sbs_dependencies(path, dependency_paths);
+
+        // Future refreshes of the open source must keep the same links as its saved root
+        materialcraft_formats::project::remap_package_references(&mut self.pkg, dependency_paths);
+        changed
+    }
+
+    fn install_saved_sbs_dependencies(&mut self, path: &str, dependency_paths: &mut BTreeMap<String, String>) -> BTreeSet<String> {
+        use materialcraft_formats::project::remap_package_references;
+        use std::path::{MAIN_SEPARATOR_STR, Path};
 
         // The destination was resolved before saving; use the committed filenames directly
         let folder = Path::new(path).parent().unwrap_or(Path::new(""));
@@ -124,24 +142,21 @@ impl crate::Session {
             *filename = folder.join(filename.replace('/', MAIN_SEPARATOR_STR)).to_string_lossy().into_owned();
         }
 
-        for (source, destination) in &dependency_paths {
+        let mut changed = BTreeSet::new();
+        for (source, destination) in dependency_paths.iter() {
             if let Some(source) = self.pkg.dependencies.get(source) {
                 let mut snapshot = source.as_ref().clone();
                 snapshot.dependencies.clear();
-                remap_package_references(&mut snapshot, &dependency_paths);
+                remap_package_references(&mut snapshot, dependency_paths);
                 snapshot.format_version = Some(materialcraft_formats::sbs::output_format_version(snapshot.format_version.as_deref()).to_owned());
-                self.linked_sources.insert(destination.clone(), Arc::new(snapshot));
+                if self.linked_sources.get(destination).is_none_or(|previous| previous.as_ref() != &snapshot) {
+                    self.linked_sources.insert(destination.clone(), Arc::new(snapshot));
+                    changed.insert(destination.clone());
+                }
             }
         }
 
-        // Future refreshes of the open source must keep the same links as its saved root
-        remap_package_references(&mut self.pkg, &dependency_paths);
-        self.update_saved_header(path);
-        let modified = self.modified;
-        let changed = self.replace_saved_link(path);
-        self.refresh_links_from(changed);
-        self.modified = modified;
-        self.library_installed();
+        changed
     }
 
     fn update_saved_header(&mut self, path: &str) {
@@ -153,10 +168,10 @@ impl crate::Session {
     }
 
     /// Publish the package we just wrote. A second read can fail even after a successful write.
-    fn replace_saved_link(&mut self, path: &str) -> BTreeSet<String> {
+    fn replace_saved_link(&mut self, path: &str, snapshot: Option<Package>) -> BTreeSet<String> {
         let mut changed = BTreeSet::new();
         if let Some(previous) = self.linked_sources.get_mut(path) {
-            let mut source = self.pkg.clone();
+            let mut source = snapshot.unwrap_or_else(|| self.pkg.clone());
             source.dependencies.clear();
             if !crate::file_cmds::is_mcraft(path) {
                 source.format_version = Some(materialcraft_formats::sbs::output_format_version(source.format_version.as_deref()).to_owned());
@@ -164,7 +179,9 @@ impl crate::Session {
             if previous.graphs != source.graphs || previous.resources != source.resources || previous.name != source.name {
                 changed.insert(path.to_owned());
             }
-            *previous = Arc::new(source);
+            if previous.as_ref() != &source {
+                *previous = Arc::new(source);
+            }
         }
         changed
     }
@@ -202,7 +219,7 @@ impl crate::Session {
 
             BTreeSet::from([path.to_owned()])
         } else {
-            self.replace_saved_link(path)
+            self.replace_saved_link(path, None)
         };
 
         self.refresh_links_from(changed);
@@ -213,13 +230,42 @@ impl crate::Session {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn refresh_saved_links(&mut self, path: &str) {
+    pub(crate) fn record_saved_sbs_copy(&mut self, path: &str, mut dependency_paths: BTreeMap<String, String>) {
+        if dependency_paths.is_empty() {
+            self.record_saved_copy(path, None);
+            return;
+        }
+
+        if !self.linked_sources.contains_key(path) {
+            return;
+        }
+
+        let mut changed = self.install_saved_sbs_dependencies(path, &mut dependency_paths);
+        let mut snapshot = self.pkg.clone();
+        snapshot.dependencies.clear();
+        materialcraft_formats::project::remap_package_references(&mut snapshot, &dependency_paths);
+        changed.extend(self.replace_saved_link(path, Some(snapshot)));
+
+        let modified = self.modified;
+        self.refresh_links_from(changed);
+        self.modified = modified;
+        self.library_installed();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn refresh_saved_links(&mut self, path: &str, mut dependency_paths: BTreeMap<String, String>) {
         use materialcraft_formats::sbs::library;
         use std::path::Path;
 
+        let mut changed = BTreeSet::new();
+        if !crate::file_cmds::is_mcraft(path) && !dependency_paths.is_empty() {
+            changed.extend(self.remap_saved_sbs(path, &mut dependency_paths));
+            self.library_installed();
+        }
+
         self.update_saved_header(path);
         let file = Path::new(path);
-        let mut changed = self.replace_saved_link(path);
+        changed.extend(self.replace_saved_link(path, None));
         if let Ok(root) = library::root().canonicalize()
             && file.starts_with(&root)
         {
